@@ -1,0 +1,28 @@
+name: Publish to PyPI
+
+# Runs when you publish a GitHub release. Uses PyPI "trusted publishing" (OIDC), so no
+# API token is stored in GitHub. One-time setup on pypi.org: add a pending publisher for
+# this repo + workflow file name (publish.yml) + environment name (pypi).
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m pip install --upgrade pip build
+          python -m build
+      - uses: pypa/gh-action-pypi-publish@release/v1
