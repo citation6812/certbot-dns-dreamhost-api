@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "certbot-dns-dreamhost-v1"
+version = "1.0.0"
+description = "DreamHost DNS-01 authenticator plugin for Certbot, using the new DreamHost /v1 API"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Christopher Ryman" }]
+requires-python = ">=3.10"
+keywords = ["certbot", "letsencrypt", "acme", "dns-01", "dreamhost", "wildcard", "swag"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Plugins",
+    "Intended Audience :: System Administrators",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Security",
+    "Topic :: System :: Systems Administration",
+    "Topic :: Utilities",
+]
+dependencies = [
+    "certbot>=2.0.0",
+    "requests>=2.25.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.urls]
+# Update these once the repository is published.
+Homepage = "https://github.com/CHANGE-ME/certbot-dns-dreamhost-v1"
+Issues = "https://github.com/CHANGE-ME/certbot-dns-dreamhost-v1/issues"
+"DreamHost API" = "https://developers.dreamhost.com/"
+
+# Same entry-point name as the old certbot-dns-dreamhost plugin, so
+# `--authenticator dns-dreamhost` / SWAG's DNSPLUGIN=dreamhost keep working.
+[project.entry-points."certbot.plugins"]
+dns-dreamhost = "certbot_dns_dreamhost_v1.dns_dreamhost:Authenticator"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning", "ignore::cryptography.utils.CryptographyDeprecationWarning"]
