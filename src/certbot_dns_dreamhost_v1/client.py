@@ -114,8 +114,8 @@ class DreamHostClient:
 
     def __init__(self, api_key: str, base_url: Optional[str] = None, *,
                  session: Optional[requests.Session] = None, timeout: float = 30.0,
-                 max_attempts: int = 5, task_timeout: float = 300.0,
-                 task_poll_interval: float = 2.0,
+                 max_attempts: int = 5, task_timeout: float = 900.0,
+                 task_poll_interval: float = 5.0, task_poll_max_interval: float = 20.0,
                  sleep: Callable[[float], None] = time.sleep,
                  monotonic: Callable[[], float] = time.monotonic) -> None:
         if not api_key:
@@ -127,6 +127,7 @@ class DreamHostClient:
         self.max_attempts = max(1, max_attempts)
         self.task_timeout = task_timeout
         self.task_poll_interval = task_poll_interval
+        self.task_poll_max_interval = task_poll_max_interval
         self._sleep = sleep
         self._monotonic = monotonic
 
@@ -408,7 +409,11 @@ class DreamHostClient:
             raise DreamHostError(f"DreamHost returned an invalid task id {task_id!r} while {what}.")
         deadline = self._monotonic() + self.task_timeout
         path = "/tasks/" + task_id
+        # DreamHost DNS tasks are queued and can take minutes (3-4 minutes observed), so an
+        # immediate poll is always "scheduled". Wait first, then poll with a growing delay.
+        interval = self.task_poll_interval
         while True:
+            self._sleep(interval)
             task = self._request("GET", path)
             status = str(task.get("status") or "").lower()
             if status == TASK_SUCCESS:
@@ -420,4 +425,4 @@ class DreamHostClient:
                 raise DreamHostError(
                     f"Timed out after {self.task_timeout:.0f}s waiting for DreamHost task "
                     f"{task_id} ({what}); last status: {status or 'unknown'}.")
-            self._sleep(self.task_poll_interval)
+            interval = min(interval * 1.5, self.task_poll_max_interval)

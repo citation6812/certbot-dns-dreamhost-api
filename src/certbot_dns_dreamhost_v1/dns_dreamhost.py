@@ -16,7 +16,7 @@ from .client import DreamHostClient, DreamHostError, normalize_base_url
 logger = logging.getLogger(__name__)
 
 DEFAULT_PROPAGATION_SECONDS = 120
-DEFAULT_TASK_TIMEOUT = 300.0
+DEFAULT_TASK_TIMEOUT = 900.0
 
 ACCOUNT_URL = "https://panel.dreamhost.com/index.cgi?tree=home.api"
 

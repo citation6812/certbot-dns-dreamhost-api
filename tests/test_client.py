@@ -487,3 +487,15 @@ def test_immediate_success_needs_no_polling(fake, no_sleep):
     client._wait_for_task({"status": "success", "taskId": "1"}, "testing")
     client._wait_for_task({"status": "success"}, "testing")
     assert fake.requests == []
+
+
+def test_task_polling_waits_first_and_backs_off(fake, no_sleep):
+    fake.task_polls_needed = 6
+    delays, sleep = no_sleep
+    client = DreamHostClient(API_KEY, fake.url, sleep=sleep, task_poll_interval=5,
+                             task_poll_max_interval=20)
+    client.add_txt_record("example.com", "_acme-challenge", "tok1")
+    # slept before every poll, with a growing, capped delay; no poll without a prior wait
+    assert delays == [5, 7.5, 11.25, 16.875, 20, 20, 20]
+    polls = [r for r in fake.requests if r[1].startswith("/v1/tasks/")]
+    assert len(polls) == len(delays)

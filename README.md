@@ -66,7 +66,7 @@ chmod 600 /etc/letsencrypt/dreamhost.ini
 | `dns_dreamhost_api_key` | yes | New-style DreamHost API key (sent as `Authorization: Bearer ...`). |
 | `dns_dreamhost_baseurl` | no | Ignored in practice. Old files with `"https://api.dreamhost.com/"` still work; it is upgraded to `https://api.dreamhost.com/v1`. Only `https` is accepted (plain `http` only for localhost). |
 | `dns_dreamhost_zone` | no | Force the DNS zone (e.g. `example.com`) instead of auto-detecting it. |
-| `dns_dreamhost_task_timeout` | no | Seconds to wait for DreamHost to finish creating/removing a record. Default `300`. |
+| `dns_dreamhost_task_timeout` | no | Seconds to wait for DreamHost to finish creating/removing a record. Default `900`. DreamHost queues DNS changes; a task took about 3.5 minutes in testing. |
 
 ## Use with Certbot
 
@@ -159,7 +159,8 @@ For each challenge (`_acme-challenge.<domain>`):
    does not try to change it.
 3. **Wait for the task.** The POST returns `202` with a `taskId` (a decimal string); `GET /v1/tasks/{taskId}` is polled
    until `success` (`failure`/`died`/`killed`/`canceled` raise an error; it gives up after `dns_dreamhost_task_timeout`).
-   Then Certbot sleeps `propagation-seconds`.
+   Tasks are queued and can take several minutes, so the first poll comes after 5 s and the delay then grows to 20 s
+   (keeping API calls low). Then Certbot sleeps `propagation-seconds`.
 4. **Clean up.** The record is listed again and `DELETE /v1/dns/{zone}` is sent with the record's `name`, `type` and
    `value` **exactly as DreamHost returned them** (the API says not to reconstruct the value). Only that value is removed.
    A cleanup problem is logged as a warning (with what to delete by hand), never raised, so it can't hide the result of
