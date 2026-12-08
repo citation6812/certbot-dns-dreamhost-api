@@ -15,8 +15,12 @@ keys are still **`dns_dreamhost_api_key`** and **`dns_dreamhost_baseurl`**. Only
 ## What you need
 
 1. A **new** DreamHost API key (legacy keys don't work). In the DreamHost panel go to *API Keys*, create a key and
-   give the **DNS** scope **Full Access** (the plugin needs `dns:read` to find the zone and detect existing
-   records, and `dns:write` to add/remove the challenge record). The key can be limited to DNS only.
+   give the **DNS** scope **Full Access** (no other scope is needed). That grants the two API permissions the plugin uses:
+   - `dns:read` - `GET /v1/dns/{domain}`, to find which zone hosts the name and to check for an existing record;
+   - `dns:write` - `POST` and `DELETE /v1/dns/{domain}`, to add and remove the challenge record.
+
+   (Read and write are independent in DreamHost's permission model, so "Read-Only" alone cannot add records and a
+   write-only key cannot look up the zone.) Checking a task (`GET /v1/tasks/{taskId}`) needs no permission.
    See [API keys overview](https://help.dreamhost.com/hc/en-us/articles/4407354972692-Connect-to-the-DreamHost-API).
 2. Certbot installed with `pip` (snap/apt Certbot can't load pip-installed plugins from another environment).
    Python 3.10 or newer.
@@ -145,35 +149,52 @@ it retries safely on rate limits and transient errors.
 
 For each challenge (`_acme-challenge.<domain>`):
 
-1. **Find the zone.** `GET /v1/dns/{zone}` is tried for each parent of the record name, most specific first
-   (`a.b.example.com`, `b.example.com`, `example.com`, ...). A 404 means "not a zone on this account, try the next
-   one". The first hit is the zone. (`dns_dreamhost_zone` skips this.)
-2. **Add.** The listing from step 1 is checked: if the same TXT value is already there nothing is created.
-   Otherwise `POST /v1/dns/{zone}` with `{"records":[{"name":"_acme-challenge.a","type":"TXT","fields":{"content":"<token>"}}]}`.
-3. **Wait for the task.** The POST returns a `taskId`; `GET /v1/tasks/{taskId}` is polled until `success`
-   (`failure`/`died`/`killed`/`canceled` raise an error; it gives up after `dns_dreamhost_task_timeout`).
+1. **Find the zone.** `GET /v1/dns/{zone}?name=<relative name>&type=TXT` is tried for each parent of the record name,
+   most specific first (`a.b.example.com`, `b.example.com`, `example.com`, ...). DreamHost answers **404 "domain not
+   found"** for a name that isn't a zone on the account (or 400 for an invalid name), so the plugin moves on to the next
+   candidate; the first 200 is the zone. The name filter keeps the answer small. (`dns_dreamhost_zone` skips this.)
+2. **Add.** If that listing already contains the same TXT value, nothing is created. Otherwise
+   `POST /v1/dns/{zone}` with `{"records":[{"name":"_acme-challenge.a","type":"TXT","fields":{"content":"<token>"}}]}`.
+   Names are relative to the zone, as the API requires. DreamHost's default TTL for new records is 5 minutes; the plugin
+   does not try to change it.
+3. **Wait for the task.** The POST returns `202` with a `taskId` (a decimal string); `GET /v1/tasks/{taskId}` is polled
+   until `success` (`failure`/`died`/`killed`/`canceled` raise an error; it gives up after `dns_dreamhost_task_timeout`).
    Then Certbot sleeps `propagation-seconds`.
-4. **Clean up.** `DELETE /v1/dns/{zone}` with `{"record":{"name":...,"type":"TXT","value":"<token>"}}` removes only
-   that value. A cleanup problem is logged as a warning (with what to delete by hand), never raised, so it can't hide the
-   result of the challenge.
+4. **Clean up.** The record is listed again and `DELETE /v1/dns/{zone}` is sent with the record's `name`, `type` and
+   `value` **exactly as DreamHost returned them** (the API says not to reconstruct the value). Only that value is removed.
+   A cleanup problem is logged as a warning (with what to delete by hand), never raised, so it can't hide the result of
+   the challenge.
 
-Writes carry an `Idempotency-Key` header (reused on retries). 429 responses honour `Retry-After` (capped at 120 s);
-500/502/503/504, connection errors/timeouts and 409 `operation_in_progress` are retried with backoff (5 attempts).
-400/401/403/404 are not retried. Error messages include the API's `code`, message, `requiredPermissions` and
-`correlationId`, and never the API key. DreamHost-protected records (`isProtected`) are never deleted.
+Writes carry an `Idempotency-Key` header (a UUID, reused on retries, so a request that timed out is never executed
+twice). Retries, with exponential backoff and jitter:
+
+| Response | Behaviour |
+| --- | --- |
+| 429 | Waits the `Retry-After` seconds. If DreamHost asks for more than 120 s (for example the hourly POST/DELETE quota is used up), the plugin fails at once with a clear message instead of stalling Certbot. `RateLimit-*` headers are written to the debug log. |
+| 500, 503 (also 502, 504) | Retried, up to 5 attempts. |
+| 409 `idempotency_key_in_progress`, `operation_in_progress` | Retried. |
+| 409 `idempotency_key_result_unavailable` | The outcome is checked with a fresh listing instead of sending the request again. |
+| 409 `dns_record_already_exists` | Treated as "already there". |
+| 409 `dns_record_coexistence_not_allowed` | Error with a hint (typically a CNAME at the challenge name). |
+| 400, 401, 403, 404 | Never retried. 403 includes `requiredPermissions`; `dns_record_protected` records are never deleted. |
+
+Error messages include the API's `code`, message, details, `requiredPermissions` and `correlationId` (quote that to
+DreamHost support), and never the API key. Rate limits per account: GET 500/min, POST 300/h, DELETE 100/h; a normal
+issuance uses a handful of calls.
 
 ### API notes
 
-Based on DreamHost's published API documentation ([developers.dreamhost.com](https://developers.dreamhost.com/)): Bearer
-authentication, JSON error format, rate limits (POST 300/h, DELETE 100/h, GET 500/min), task polling and idempotency keys.
-The request/response shapes of the DNS endpoints follow DreamHost's OpenAPI reference as implemented in
-[lego's DreamHost provider](https://github.com/go-acme/lego/tree/master/providers/dns/dreamhost) (`POST`/`DELETE`
-`/v1/dns/{domain}`, `GET /v1/tasks/{taskId}`) and the `GET /v1/dns/{domain}` listing (`{"data": [...]}`, records with
-`type`, `name`, `value`, `isProtected`).
+The plugin follows DreamHost's published API reference ([developers.dreamhost.com](https://developers.dreamhost.com/)):
+the overview (auth, errors, rate limits, idempotency, tasks) and the *DNS* and *Tasks* operations
+(`GET`/`POST`/`PUT`/`DELETE /v1/dns/{domain}`, `GET /v1/tasks/{taskId}`). The tests run against a fake that implements
+those documented behaviours: filters, 404 for unknown domains, `202` + task, `Idempotency-Key` replay and conflict,
+per-permission 403s, the common error body and `Correlation-ID`, 429 with `Retry-After`.
 
-Two details are inferred rather than spelled out in the docs the author could read: that `GET /v1/dns/{name}` answers
-**404** when `{name}` is not a zone on the account (used for zone discovery; `dns_dreamhost_zone` avoids it), and
-that a listed TXT record's content is in `value` (the code also accepts `fields.content`).
+Two details are **not** spelled out on the pages the author had and are taken from
+[lego's DreamHost provider](https://github.com/go-acme/lego/tree/master/providers/dns/dreamhost) instead: the TXT record
+input is `{"name", "type": "TXT", "fields": {"content": "<value>"}}`, and the task `status` values other than
+`scheduled` (`success`, `failure`, `died`, `killed`, `canceled`). Any other status is treated as "still running" until the
+timeout. If a real run shows a different shape, the fix is local to `client.py`.
 
 ## Development
 
