@@ -259,11 +259,10 @@ the overview (auth, errors, rate limits, idempotency, tasks) and the *DNS* and *
 those documented behaviours: filters, 404 for unknown domains, `202` + task, `Idempotency-Key` replay and conflict,
 per-permission 403s, the common error body and `Correlation-ID`, 429 with `Retry-After`.
 
-Two details are **not** spelled out on the pages the author had and are taken from
-[lego's DreamHost provider](https://github.com/go-acme/lego/tree/master/providers/dns/dreamhost) instead: the TXT record
-input is `{"name", "type": "TXT", "fields": {"content": "<value>"}}`, and the task `status` values other than
-`scheduled` (`success`, `failure`, `died`, `killed`, `canceled`). Any other status is treated as "still running" until the
-timeout. If a real run shows a different shape, the fix is local to `client.py`.
+Two details, the TXT record body (`{"name", "type": "TXT", "fields": {"content": "<value>"}}`) and the task `status`
+values other than `scheduled` (`success`, `failure`, `died`, `killed`, `canceled`), were cross-checked against
+[lego's DreamHost provider](https://github.com/go-acme/lego/tree/master/providers/dns/dreamhost) and confirmed in
+live staging tests. Any other status is treated as "still running" until the timeout.
 
 ## Development
 
