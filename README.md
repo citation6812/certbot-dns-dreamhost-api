@@ -200,7 +200,7 @@ timeout. If a real run shows a different shape, the fix is local to `client.py`.
 
 ## Development
 
-Written with AI assistance (Grok Bot); reviewed and maintained by Christopher Ryman.
+Written with AI assistance (Grok Bot); reviewed, tested against the live DreamHost API, and maintained by Christopher Ryman.
 
 ```bash
 git clone <this repo> && cd certbot-dns-dreamhost-v1
