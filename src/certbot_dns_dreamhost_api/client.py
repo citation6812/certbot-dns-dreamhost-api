@@ -23,7 +23,7 @@ import random
 import re
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote, urlparse, urlunparse
 
 import requests
@@ -50,6 +50,13 @@ MAX_RETRY_DELAY = 120.0
 _TASK_ID_RE = re.compile(r"^[1-9][0-9]*$")  # "positive decimal string without leading zeros"
 
 _ZONE_RE = re.compile(r"^[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?$")
+
+#: The create POST takes 1-38 records, with at most 30 of the same type. Every record this
+#: plugin creates is a TXT record, so 30 is the per-request limit here.
+MAX_TXT_PER_CREATE = 30
+
+#: ``(zone, relative name, TXT value)`` for one challenge record.
+TxtRecord = Tuple[str, str, str]
 
 
 class DreamHostError(errors.PluginError):
@@ -337,31 +344,121 @@ class DreamHostClient:
         """Create ``name`` TXT ``value`` in ``zone`` and wait for the task. Idempotent.
 
         ``name`` is relative to the zone (e.g. ``_acme-challenge.www``). Returns False when
-        an identical record was already there (nothing was changed).
+        an identical record was already there (nothing was changed). This is the one-record
+        case of :meth:`add_txt_records`.
         """
-        if self._existing(zone, name, value):
-            logger.info("TXT record %s.%s already exists; reusing it.", name, zone)
-            return False
-        body = {"records": [{"name": name, "type": "TXT", "fields": {"content": value}}]}
+        created, _existing = self.add_txt_records([(zone, name, value)])
+        return bool(created)
+
+    # ------------------------------------------------------------- batched create
+
+    def add_txt_records(self, records: Sequence[TxtRecord]
+                        ) -> "tuple[List[TxtRecord], List[TxtRecord]]":
+        """Create several TXT records with one POST per zone (chunked at 30 per request).
+
+        ``records`` is a sequence of ``(zone, relative name, value)``. Identical triples are
+        sent once. Per zone: one filtered listing (all the names, comma separated) finds which
+        records already exist; those are reused and not sent. The rest go into as few POSTs as
+        possible, each with its own ``Idempotency-Key``, and each POST's task is polled once.
+
+        Returns ``(created, existing)``: the records this call created, and those that were
+        already there.
+
+        If a batched POST (more than one record) is rejected, or its task fails, the error is a
+        :class:`DreamHostError` that lists the FQDNs of the records in that request. DreamHost
+        validates a create all-or-nothing, so a rejected POST created nothing.
+        """
+        unique: List[TxtRecord] = []
+        seen = set()
+        for zone, name, value in records:
+            key = (_norm_name(zone), _norm_name(name), _norm_value(value))
+            if key not in seen:
+                seen.add(key)
+                unique.append((zone, name, value))  # sent exactly as given
+
+        by_zone: "Dict[str, List[TxtRecord]]" = {}
+        for rec in unique:
+            by_zone.setdefault(_norm_name(rec[0]), []).append(rec)
+
+        created: List[TxtRecord] = []
+        existing: List[TxtRecord] = []
+        for recs in by_zone.values():
+            zone = recs[0][0]
+            names = list(dict.fromkeys(r[1] for r in recs))
+            listed = self.list_records(zone, name=",".join(names), rtype="TXT")
+            todo = []
+            for rec in recs:
+                if self._matching(listed, zone, rec[1], rec[2]):
+                    logger.info("TXT record %s.%s already exists; reusing it.", rec[1], zone)
+                    existing.append(rec)
+                else:
+                    todo.append(rec)
+            for start in range(0, len(todo), MAX_TXT_PER_CREATE):
+                chunk = todo[start:start + MAX_TXT_PER_CREATE]
+                if self._create_chunk(zone, chunk):
+                    created.extend(chunk)
+                else:
+                    existing.extend(chunk)
+        return created, existing
+
+    def _create_chunk(self, zone: str, chunk: List[TxtRecord]) -> bool:
+        """POST one chunk and wait for its task. Returns False if the records were already there."""
+        batched = len(chunk) > 1
+        what = self._describe_chunk(zone, chunk)
+        body = {"records": [{"name": name, "type": "TXT", "fields": {"content": value}}
+                            for _, name, value in chunk]}
         try:
             result = self._request("POST", self._zone_path(zone), json_body=body)
         except DreamHostError as exc:
-            if exc.code == "dns_record_already_exists":
-                logger.info("TXT record %s.%s already exists; reusing it.", name, zone)
+            if exc.code == "dns_record_already_exists" and not batched:
+                logger.info("TXT record %s already exists; reusing it.", what)
                 return False
-            if exc.code == "idempotency_key_result_unavailable":
+            if batched and exc.code in ("dns_record_already_exists",
+                                        "idempotency_key_result_unavailable"):
+                # All-or-nothing: either everything is there now or nothing was created.
+                listed = self.list_records(zone, name=",".join(dict.fromkeys(r[1] for r in chunk)),
+                                           rtype="TXT")
+                if all(self._matching(listed, zone, name, value) for _, name, value in chunk):
+                    logger.info("TXT records %s already exist; reusing them.", what)
+                    return False
+            if exc.code == "idempotency_key_result_unavailable" and not batched:
                 # "Verify the outcome of the original operation before submitting another."
-                if self._existing(zone, name, value):
+                if self._existing(zone, chunk[0][1], chunk[0][2]):
                     return False
             if exc.code == "dns_record_coexistence_not_allowed":
                 raise DreamHostError(
                     f"{exc} -- a record of another type (e.g. a CNAME) already exists at "
-                    f"{name}.{zone}, which DreamHost does not allow next to a TXT record.",
+                    f"{what if not batched else 'one of ' + what}, which DreamHost does not "
+                    f"allow next to a TXT record.",
                     status=exc.status, code=exc.code,
                     correlation_id=exc.correlation_id) from exc
+            if batched:
+                raise DreamHostError(
+                    f"DreamHost rejected the batched request to create the TXT records "
+                    f"{what}: {exc}", status=exc.status, code=exc.code,
+                    correlation_id=exc.correlation_id,
+                    required_permissions=exc.required_permissions) from exc
             raise
-        self._wait_for_task(result, f"creating TXT record {name}.{zone}")
+        try:
+            self._wait_for_task(result, f"creating TXT record {what}" if not batched
+                                else f"creating TXT records {what}")
+        except DreamHostError as exc:
+            if not batched:
+                raise
+            raise DreamHostError(
+                f"DreamHost did not finish creating the TXT records {what}: {exc}",
+                status=exc.status, code=exc.code, correlation_id=exc.correlation_id) from exc
         return True
+
+    @staticmethod
+    def _describe_chunk(zone: str, chunk: List[TxtRecord]) -> str:
+        # Several TXT values can share a name (apex + wildcard), so count them per name.
+        counts: "Dict[str, int]" = {}
+        for _, name, _ in chunk:
+            fqdn = zone if name == "@" else f"{name}.{zone}"
+            counts[fqdn] = counts.get(fqdn, 0) + 1
+        return ", ".join(fqdn if n == 1 else f"{fqdn} ({n} TXT values)"
+                         for fqdn, n in counts.items())
 
     def delete_txt_record(self, zone: str, name: str, value: str) -> bool:
         """Delete exactly the TXT record ``name``/``value``; other TXT values are untouched.

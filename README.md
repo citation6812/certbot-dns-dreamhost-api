@@ -93,7 +93,7 @@ certbot certonly \
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--dns-dreamhost-credentials` | none (required) | Path to the INI file above. |
-| `--dns-dreamhost-propagation-seconds` | `120` | Seconds to wait, after DreamHost reports the record as created, before Certbot asks the CA to validate. Raise it if validation fails with "no TXT record found". |
+| `--dns-dreamhost-propagation-seconds` | `120` | Seconds to wait, once per certificate after DreamHost reports all the records as created, before Certbot asks the CA to validate. Raise it if validation fails with "no TXT record found". |
 
 Try a dry run against the CA's staging environment first (`--test-cert` or `--dry-run`).
 
@@ -159,25 +159,53 @@ it retries safely on rate limits and transient errors.
 
 ## How it works
 
-For each challenge (`_acme-challenge.<domain>`):
+Certbot hands the plugin **all** the challenges of a certificate at once. The plugin creates all of their TXT records
+together, one create request per zone:
 
-1. **Find the zone.** `GET /v1/dns/{zone}?name=<relative name>&type=TXT` is tried for each parent of the record name,
+1. **Find the zone** for each challenge name (`_acme-challenge.<domain>`).
+   `GET /v1/dns/{zone}?name=<relative name>&type=TXT` is tried for each parent of the record name,
    most specific first (`a.b.example.com`, `b.example.com`, `example.com`, ...). DreamHost answers **404 "domain not
    found"** for a name that isn't a zone on the account (or 400 for an invalid name), so the plugin moves on to the next
    candidate; the first 200 is the zone. The name filter keeps the answer small. (`dns_dreamhost_zone` skips this.)
-2. **Add.** If that listing already contains the same TXT value, nothing is created. Otherwise
-   `POST /v1/dns/{zone}` with `{"records":[{"name":"_acme-challenge.a","type":"TXT","fields":{"content":"<token>"}}]}`.
-   Names are relative to the zone, as the API requires. DreamHost's default TTL for new records is 5 minutes; the plugin
-   does not try to change it.
-3. **Wait for the task.** The POST returns `202` with a `taskId` (a decimal string); `GET /v1/tasks/{taskId}` is polled
-   until `success` (`failure`/`died`/`killed`/`canceled` raise an error; it gives up after `dns_dreamhost_task_timeout`).
-   Tasks are queued and can take several minutes, so the plugin waits 30 s before the first status check and
-   then checks every 60 s (no backoff). That keeps the number of API calls low. Then Certbot sleeps
-   `propagation-seconds`.
-4. **Clean up.** The record is listed again and `DELETE /v1/dns/{zone}` is sent with the record's `name`, `type` and
-   `value` **exactly as DreamHost returned them** (the API says not to reconstruct the value). Only that value is removed.
-   A cleanup problem is logged as a warning (with what to delete by hand), never raised, so it can't hide the result of
-   the challenge.
+   Each challenge name is looked up once per run, so the base name and its wildcard, which share
+   `_acme-challenge.<domain>`, cost one lookup.
+2. **Check and add, per zone.** One listing (`GET /v1/dns/{zone}?name=<name1>,<name2>&type=TXT`) shows which of the
+   zone's challenge records already exist; those are reused. The rest go into **one** `POST /v1/dns/{zone}` with
+   `{"records":[{"name":"_acme-challenge","type":"TXT","fields":{"content":"<token 1>"}}, {"name":"_acme-challenge",
+   "type":"TXT","fields":{"content":"<token 2>"}}]}` (up to 30 TXT records per request; more are split into several
+   requests). DreamHost validates a create request all-or-nothing. Names are relative to the zone, as the API requires.
+   DreamHost's default TTL for new records is 5 minutes; the plugin does not try to change it.
+   If a batched request is rejected or its task fails, the error names every record in that request.
+3. **Wait for the task.** Each POST returns `202` with one `taskId` (a decimal string) for all the records in it;
+   `GET /v1/tasks/{taskId}` is polled until `success` (`failure`/`died`/`killed`/`canceled` raise an error; it gives up
+   after `dns_dreamhost_task_timeout`). Tasks are queued and can take several minutes, so the plugin waits 30 s before
+   the first status check and then checks every 60 s (no backoff). That keeps the number of API calls low.
+4. **Wait for propagation, once.** After every create task has succeeded, the plugin sleeps
+   `--dns-dreamhost-propagation-seconds` **once** for the whole certificate (never once per record). It is the extra
+   wait, after DreamHost reports the records created, before Certbot asks the CA to validate.
+5. **Clean up.** One record at a time, because DreamHost's `DELETE` takes a single record: the record is listed and
+   `DELETE /v1/dns/{zone}` is sent with the record's `name`, `type` and `value` **exactly as DreamHost returned them**
+   (the API says not to reconstruct the value). Only that value is removed, so with two TXT values at
+   `_acme-challenge.<domain>` each challenge removes its own. A cleanup problem is logged as a warning (with what to
+   delete by hand), never raised, so it can't hide the result of the challenge.
+
+> **Batched create is not yet tested against the live DreamHost API.** It follows DreamHost's published API reference
+> (a create takes 1-38 records, at most 30 of one type, validated all-or-nothing, returning one task) and is covered by
+> the mock tests. The single-record create, the task polling and the per-record cleanup were tested live.
+
+### API calls and timing
+
+A DreamHost DNS task took about 3.5 minutes in live testing, so the time is dominated by task waits, not by the
+requests themselves.
+
+| Certificate | Before (one create per challenge) | Now (batched create) |
+| --- | --- | --- |
+| One name | 2 GET, 1 POST, about 4 task polls, then propagation wait | Same |
+| Base name + wildcard (`-d example.com -d '*.example.com'`) | 2 zone lookups, 2 pre-check listings, 2 POST, 2 task waits (about 7 minutes) | 1 zone lookup, 1 listing, **1 POST**, **1 task wait** (about 3.5 minutes) |
+| *n* challenges in one zone | *n* POST and *n* task waits, one after another | 1 POST and 1 task wait per 30 records |
+
+Cleanup is unchanged: per challenge, one listing, one `DELETE` and one task wait. For base + wildcard that is two
+deletes, about 7 minutes after issuance, but it runs after the certificate is issued, so it does not delay it.
 
 Writes carry an `Idempotency-Key` header (a UUID, reused on retries, so a request that timed out is never executed
 twice). Retries, with exponential backoff and jitter:

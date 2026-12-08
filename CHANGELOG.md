@@ -2,6 +2,21 @@
 
 ## 1.0.0 - unreleased
 
+Batched create:
+
+- All of a certificate's challenge TXT records are now created together: the plugin overrides Certbot's
+  `DNSAuthenticator.perform`, groups the challenges by zone and sends one `POST /v1/dns/{zone}` per zone (chunked at
+  30 TXT records), then polls that request's task once. A base name + wildcard certificate (two TXT values at
+  `_acme-challenge.<domain>`) now needs one POST and one task wait (about 3.5 minutes) instead of two of each
+  (about 7 minutes). **Not yet tested against the live DreamHost API.**
+- Zone lookups are cached per challenge name for the run, so a shared `_acme-challenge` name is probed once.
+- The propagation wait (`--dns-dreamhost-propagation-seconds`) still happens exactly once per certificate, after all
+  create tasks have succeeded.
+- A rejected or failed batched create raises a `PluginError` that lists the names in that request.
+- Cleanup is unchanged: one `DELETE` per challenge, matched on the exact name and value, so two values at the same
+  name are removed separately.
+- CI: `actions/upload-artifact` v4 -> v6.
+
 Aligned with DreamHost's official API reference:
 
 - List requests use the documented `name`/`type` filters (smaller answers); the unneeded pagination handling is gone,
