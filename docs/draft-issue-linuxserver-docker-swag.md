@@ -37,10 +37,11 @@ Required changes:
    needed now; users must create a new DreamHost API key with DNS access, legacy keys don't work).
 3. README/docs: note that a new-style DreamHost API key is required.
 
-Until then, SWAG users can switch with a `/custom-cont-init.d` script that runs
-`/lsiopy/bin/pip uninstall -y certbot-dns-dreamhost && /lsiopy/bin/pip install certbot-dns-dreamhost-api`
-(see the plugin's README). Note the `universal-package-install` mod alone does not work for this, because it installs
-the package while the old plugin is still present.
+Until then, SWAG users can switch by overriding the container entrypoint to run
+`/lsiopy/bin/pip uninstall -y certbot-dns-dreamhost; /lsiopy/bin/pip install certbot-dns-dreamhost-api && exec /init`
+(see the plugin's README; tested with 5.10.0-ls505). A `/custom-cont-init.d` script is too late for a first issuance,
+because SWAG requests the missing certificate before it runs those scripts, and the `universal-package-install` mod
+alone does not work either, because it installs the package while the old plugin is still present.
 
 Happy to open a PR for the Dockerfile and `dreamhost.ini` change if you prefer.
 

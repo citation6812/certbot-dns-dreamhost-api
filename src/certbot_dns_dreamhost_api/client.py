@@ -175,6 +175,8 @@ class DreamHostClient:
                 raise DreamHostError(
                     f"Request to the DreamHost API failed ({type(exc).__name__}).") from exc
 
+            logger.debug("DreamHost API call: %s %s -> HTTP %s (attempt %d)",
+                         method, path, resp.status_code, attempt)
             if 200 <= resp.status_code < 300:
                 return self._parse_success(resp)
 

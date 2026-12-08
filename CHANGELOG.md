@@ -8,7 +8,7 @@ Batched create:
   `DNSAuthenticator.perform`, groups the challenges by zone and sends one `POST /v1/dns/{zone}` per zone (chunked at
   30 TXT records), then polls that request's task once. A base name + wildcard certificate (two TXT values at
   `_acme-challenge.<domain>`) now needs one POST and one task wait (about 3.5 minutes) instead of two of each
-  (about 7 minutes). **Not yet tested against the live DreamHost API.**
+  (about 7 minutes). Tested live on December 8, 2026 through SWAG (staging): one POST, one task, both values cleaned up.
 - Zone lookups are cached per challenge name for the run, so a shared `_acme-challenge` name is probed once.
 - The propagation wait (`--dns-dreamhost-propagation-seconds`) still happens exactly once per certificate, after all
   create tasks have succeeded.
@@ -16,6 +16,10 @@ Batched create:
 - Cleanup is unchanged: one `DELETE` per challenge, matched on the exact name and value, so two values at the same
   name are removed separately.
 - CI: `actions/upload-artifact` v4 -> v6.
+- Debug log line for every DreamHost API call (method, path, status; never the key), so a run's call count can be read
+  from Certbot's `letsencrypt.log`.
+- README: verified SWAG steps. SWAG's `/custom-cont-init.d` scripts run after the certificate request and must be
+  root-owned, so the documented way to swap the old plugin is now an entrypoint override.
 
 Aligned with DreamHost's official API reference:
 
