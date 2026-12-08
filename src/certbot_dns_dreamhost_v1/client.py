@@ -1,14 +1,21 @@
 """A small client for the parts of the DreamHost ``/v1`` API that DNS-01 needs.
 
-API facts this module relies on (see README, "API notes"):
+API facts this module relies on (DreamHost API reference, see README "API notes"):
 
 * Base URL ``https://api.dreamhost.com/v1``; auth is ``Authorization: Bearer <key>``.
-* ``GET    /dns/{zone}``  lists records -> ``{"data": [...], "meta": {...}?}``
-* ``POST   /dns/{zone}``  ``{"records": [{"name", "type", "fields": {"content"}}]}``
-* ``DELETE /dns/{zone}``  ``{"record": {"name", "type", "value"}}``
-* ``GET    /tasks/{taskId}`` -> ``{"status": "scheduled" | "success" | "failure" | ...}``
-* Writes are asynchronous (``taskId``) and accept an ``Idempotency-Key`` header.
-* Errors are JSON: ``{"code", "message", "correlationId", "details"?, "requiredPermissions"?}``.
+* ``GET    /dns/{zone}?name=a,b&type=TXT``  (needs ``dns:read``) -> ``{"data": [{"name",
+  "domain", "type", "value", "fields", "isProtected", "managedBy"}]}``; 404 = not a zone.
+  ``name`` is relative to the zone, ``@`` is the apex. The listing is not paginated.
+* ``POST   /dns/{zone}``  (needs ``dns:write``) ``{"records": [{"name", "type", "fields"}]}`` -> 202 + task
+* ``DELETE /dns/{zone}``  (needs ``dns:write``) ``{"record": {"name", "type", "value"}}`` -> 202 + task.
+  ``name``/``value`` must be exactly what the list returned ("do not reconstruct the value").
+* ``GET    /tasks/{taskId}`` (no extra permission) -> ``{"status", "taskId", "createdAt", "completedAt"}``;
+  ``taskId`` is a decimal string.
+* Writes accept an ``Idempotency-Key`` (UUID) header; retries must reuse it.
+* Errors are JSON: ``{"code", "message", "correlationId", "details"?, "requiredPermissions"?}`` plus a
+  ``Correlation-ID`` header. 429 carries ``Retry-After`` (seconds) and ``RateLimit-*`` headers.
+* Retryable: 429, 500, 503 (with backoff + jitter, honouring ``Retry-After``); 409 only for
+  ``idempotency_key_in_progress`` and ``operation_in_progress``. 400/401/403/404 are not retried.
 """
 
 import logging
@@ -30,13 +37,17 @@ DEFAULT_BASE_URL = "https://api.dreamhost.com/v1"
 TASK_SUCCESS = "success"
 TASK_FAILED = frozenset({"failure", "died", "killed", "canceled", "cancelled"})
 
-#: HTTP statuses worth retrying (rate limit, transient server trouble).
+#: HTTP statuses worth retrying. 429/500/503 are the documented ones; 502/504 (gateway errors)
+#: are an extra, safe for writes because the same Idempotency-Key is reused.
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
-#: 409 application codes that DreamHost says to retry later.
+#: 409 application codes that DreamHost says to retry later (same key / after the other operation).
 RETRY_409_CODES = frozenset({"operation_in_progress", "idempotency_key_in_progress"})
 
-#: Longest Retry-After we are willing to sleep for, in seconds.
+#: Longest Retry-After we are willing to sleep for, in seconds. A longer wait (e.g. the hourly
+#: POST/DELETE quota) fails fast with a clear message instead of stalling Certbot.
 MAX_RETRY_DELAY = 120.0
+
+_TASK_ID_RE = re.compile(r"^[1-9][0-9]*$")  # "positive decimal string without leading zeros"
 
 _ZONE_RE = re.compile(r"^[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?$")
 
@@ -159,8 +170,16 @@ class DreamHostClient:
                 return self._parse_success(resp)
 
             error = self._parse_error(resp)
+            self._log_rate_limit(resp)
             if attempt < self.max_attempts and self._should_retry(resp.status_code, error.code):
                 delay = self._retry_delay(resp, attempt)
+                if delay > MAX_RETRY_DELAY:
+                    # e.g. the hourly POST/DELETE quota is used up: don't sleep for ages.
+                    raise DreamHostError(
+                        f"{error} -- DreamHost asks to wait {delay:.0f}s before retrying "
+                        "(longer than this plugin will wait); try again later.",
+                        status=error.status, code=error.code,
+                        correlation_id=error.correlation_id) from None
                 logger.debug("%s %s -> HTTP %s (%s); retrying in %.1fs",
                              method, path, resp.status_code, error.code, delay)
                 self._sleep(delay)
@@ -181,13 +200,22 @@ class DreamHostClient:
         return min(2 ** (attempt - 1), 30) + random.uniform(0, 0.5)
 
     def _retry_delay(self, resp: requests.Response, attempt: int) -> float:
+        """Seconds to wait: ``Retry-After`` (a number of seconds) if sent, else backoff + jitter."""
         retry_after = resp.headers.get("Retry-After")
         if retry_after:
             try:
-                return min(max(float(retry_after), 0.0), MAX_RETRY_DELAY)
+                return max(float(retry_after), 0.0)
             except ValueError:
                 pass
         return self._backoff(attempt)
+
+    @staticmethod
+    def _log_rate_limit(resp: requests.Response) -> None:
+        remaining = resp.headers.get("RateLimit-Remaining")
+        if remaining is not None:
+            logger.debug("DreamHost rate limit: %s remaining of %s, window resets in %ss",
+                         remaining, resp.headers.get("RateLimit-Limit"),
+                         resp.headers.get("RateLimit-Reset"))
 
     @staticmethod
     def _parse_success(resp: requests.Response) -> Dict[str, Any]:
@@ -243,58 +271,65 @@ class DreamHostClient:
             raise errors.PluginError(f"{zone!r} is not a valid DNS zone name.")
         return "/dns/" + quote(zone, safe="")
 
-    def list_records(self, zone: str) -> List[Dict[str, Any]]:
-        """Return every DNS record in ``zone`` (raises DreamHostError, 404 if not a zone).
+    def list_records(self, zone: str, *, name: Optional[str] = None,
+                     rtype: Optional[str] = None) -> List[Dict[str, Any]]:
+        """``GET /dns/{zone}`` (``dns:read``), optionally filtered by record name and type.
 
-        The first request carries no query parameters (the DNS list endpoint is not
-        documented as paginated). If the response nevertheless carries a ``meta`` block
-        saying there are more items, the remaining pages are fetched with limit/offset.
+        Raises DreamHostError with status 404 when ``zone`` is not a zone on the account.
+        The endpoint is not paginated. Filtering is also repeated client-side by the callers
+        (``_matching``), so a server that ignored the filters would still give correct results.
         """
-        path = self._zone_path(zone)
-        body = self._request("GET", path)
-        records = [r for r in (body.get("data") or []) if isinstance(r, dict)]
-        meta = body.get("meta") if isinstance(body.get("meta"), dict) else {}
-        total, limit = meta.get("total"), meta.get("limit")
-        if isinstance(total, int) and isinstance(limit, int) and limit > 0:
-            offset = len(records)
-            while offset < total:
-                page = self._request("GET", path, params={"limit": limit, "offset": offset})
-                chunk = [r for r in (page.get("data") or []) if isinstance(r, dict)]
-                if not chunk:
-                    break
-                records.extend(chunk)
-                offset += len(chunk)
-        return records
+        params: Dict[str, str] = {}
+        if name is not None:
+            params["name"] = name
+        if rtype is not None:
+            params["type"] = rtype
+        body = self._request("GET", self._zone_path(zone), params=params or None)
+        return [r for r in (body.get("data") or []) if isinstance(r, dict)]
 
-    def find_zone(self, candidates: List[str]) -> str:
-        """Return the first candidate name DreamHost serves as a zone for this account.
+    def find_zone(self, candidates: List[str], *, fqdn: str) -> str:
+        """Return the first candidate that DreamHost serves as a zone for this account.
 
-        ``candidates`` runs from most to least specific. A 404 (not a zone / not ours) or
-        400 (not a valid zone name) moves on to the next one; any other error is raised.
+        ``candidates`` runs from most to least specific; ``fqdn`` is the record to be
+        created. Each probe is a filtered list (``name`` = the record's name relative to that
+        candidate, ``type=TXT``), so the answer stays small. 404 ("domain not found") and 400
+        (invalid domain) move on to the next candidate; any other error is raised.
         """
+        fqdn = _norm_name(fqdn)
         for candidate in candidates:
+            candidate = _norm_name(candidate)
+            if fqdn != candidate and not fqdn.endswith("." + candidate):
+                continue
+            rel = "@" if fqdn == candidate else fqdn[: -(len(candidate) + 1)]
             try:
-                self.list_records(candidate)
+                self.list_records(candidate, name=rel, rtype="TXT")
             except DreamHostError as exc:
                 if exc.status in (400, 404):
                     logger.debug("%s is not a DreamHost DNS zone (HTTP %s)", candidate, exc.status)
                     continue
                 raise
-            return _norm_name(candidate)
+            return candidate
         raise errors.PluginError(
             "Unable to find a DreamHost DNS zone for this domain. Tried: "
             + ", ".join(candidates)
             + ". Check that the domain's DNS is hosted at DreamHost and that the API key "
               "belongs to the same account (or set dns_dreamhost_zone).")
 
-    def _matching(self, records: List[Dict[str, Any]], zone: str, name: str,
+    @staticmethod
+    def _matching(records: List[Dict[str, Any]], zone: str, name: str,
                   value: str) -> List[Dict[str, Any]]:
-        wanted_names = {_norm_name(name), _norm_name(f"{name}.{zone}")}
+        """TXT records called ``name`` (relative to ``zone``) whose content is ``value``."""
+        fqdn = _norm_name(f"{name}.{zone}")
         wanted_value = _norm_value(value)
         return [r for r in records
                 if str(r.get("type", "")).upper() == "TXT"
-                and _norm_name(r.get("name")) in wanted_names
+                and (_norm_name(r.get("name")) == _norm_name(name)
+                     or _norm_name(r.get("domain")) == fqdn)
                 and _record_value(r) == wanted_value]
+
+    def _existing(self, zone: str, name: str, value: str) -> List[Dict[str, Any]]:
+        records = self.list_records(zone, name=name, rtype="TXT")
+        return self._matching(records, zone, name, value)
 
     def add_txt_record(self, zone: str, name: str, value: str) -> bool:
         """Create ``name`` TXT ``value`` in ``zone`` and wait for the task. Idempotent.
@@ -302,48 +337,77 @@ class DreamHostClient:
         ``name`` is relative to the zone (e.g. ``_acme-challenge.www``). Returns False when
         an identical record was already there (nothing was changed).
         """
-        if self._matching(self.list_records(zone), zone, name, value):
+        if self._existing(zone, name, value):
             logger.info("TXT record %s.%s already exists; reusing it.", name, zone)
             return False
         body = {"records": [{"name": name, "type": "TXT", "fields": {"content": value}}]}
-        result = self._request("POST", self._zone_path(zone), json_body=body)
+        try:
+            result = self._request("POST", self._zone_path(zone), json_body=body)
+        except DreamHostError as exc:
+            if exc.code == "dns_record_already_exists":
+                logger.info("TXT record %s.%s already exists; reusing it.", name, zone)
+                return False
+            if exc.code == "idempotency_key_result_unavailable":
+                # "Verify the outcome of the original operation before submitting another."
+                if self._existing(zone, name, value):
+                    return False
+            if exc.code == "dns_record_coexistence_not_allowed":
+                raise DreamHostError(
+                    f"{exc} -- a record of another type (e.g. a CNAME) already exists at "
+                    f"{name}.{zone}, which DreamHost does not allow next to a TXT record.",
+                    status=exc.status, code=exc.code,
+                    correlation_id=exc.correlation_id) from exc
+            raise
         self._wait_for_task(result, f"creating TXT record {name}.{zone}")
         return True
 
     def delete_txt_record(self, zone: str, name: str, value: str) -> bool:
         """Delete exactly the TXT record ``name``/``value``; other TXT values are untouched.
 
-        Returns False if there was nothing to delete.
+        The delete request carries the ``name`` and ``value`` exactly as the list returned
+        them (DreamHost: "do not reconstruct the value"). Returns False if there was nothing
+        to delete.
         """
-        matches = self._matching(self.list_records(zone), zone, name, value)
+        matches = self._existing(zone, name, value)
         if not matches:
             logger.info("TXT record %s.%s not found; nothing to clean up.", name, zone)
             return False
-        if all(r.get("isProtected") for r in matches):
-            raise DreamHostError(
-                f"TXT record {name}.{zone} is protected by DreamHost and cannot be deleted.")
-        body = {"record": {"name": name, "type": "TXT", "value": value}}
-        try:
-            result = self._request("DELETE", self._zone_path(zone), json_body=body)
-        except DreamHostError as exc:
-            if exc.status == 404:  # raced with something else that removed it
-                logger.info("TXT record %s.%s was already gone.", name, zone)
-                return False
-            raise
-        self._wait_for_task(result, f"deleting TXT record {name}.{zone}")
-        return True
+        deleted = False
+        for record in matches:
+            if record.get("isProtected"):
+                raise DreamHostError(
+                    f"TXT record {name}.{zone} is protected by DreamHost and cannot be deleted.")
+            body = {"record": {"name": record.get("name", name), "type": "TXT",
+                               "value": record.get("value", value)}}
+            try:
+                result = self._request("DELETE", self._zone_path(zone), json_body=body)
+            except DreamHostError as exc:
+                if exc.status == 404:  # "DNS record was not found": already gone
+                    logger.info("TXT record %s.%s was already gone.", name, zone)
+                    continue
+                if exc.code == "idempotency_key_result_unavailable" \
+                        and not self._existing(zone, name, value):
+                    deleted = True
+                    continue
+                raise
+            self._wait_for_task(result, f"deleting TXT record {name}.{zone}")
+            deleted = True
+        return deleted
 
     # ---------------------------------------------------------------- tasks
 
     def _wait_for_task(self, result: Dict[str, Any], what: str) -> None:
         status = str(result.get("status") or "").lower()
-        task_id = result.get("taskId")
+        raw_id = result.get("taskId")
+        task_id = str(raw_id) if raw_id is not None else ""
         if status == TASK_SUCCESS or (not task_id and status not in TASK_FAILED):
             return
         if status in TASK_FAILED:
             raise DreamHostError(f"DreamHost task failed while {what} (status: {status}).")
+        if not _TASK_ID_RE.match(task_id):
+            raise DreamHostError(f"DreamHost returned an invalid task id {task_id!r} while {what}.")
         deadline = self._monotonic() + self.task_timeout
-        path = "/tasks/" + quote(str(task_id), safe="")
+        path = "/tasks/" + task_id
         while True:
             task = self._request("GET", path)
             status = str(task.get("status") or "").lower()

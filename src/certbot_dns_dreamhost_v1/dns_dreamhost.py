@@ -94,7 +94,7 @@ class Authenticator(dns_common.DNSAuthenticator):
         else:
             # Most specific first, skipping the record name itself and bare TLDs.
             guesses = dns_common.base_domain_name_guesses(fqdn)[1:]
-            zone = client.find_zone([g for g in guesses if "." in g])
+            zone = client.find_zone([g for g in guesses if "." in g], fqdn=fqdn)
         return zone, fqdn[: -(len(zone) + 1)]
 
     # --------------------------------------------------------- Authenticator

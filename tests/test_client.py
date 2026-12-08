@@ -1,3 +1,6 @@
+import json
+import uuid
+
 import pytest
 import requests
 from certbot import errors
@@ -40,9 +43,47 @@ def test_repr_does_not_leak_key(fake, no_sleep):
     assert API_KEY not in repr(make_client(fake, no_sleep))
 
 
+# ---------------------------------------------------------------- request shape
+
+def test_requests_carry_bearer_auth_and_json_headers(fake, no_sleep):
+    client = make_client(fake, no_sleep)
+    client.add_txt_record("example.com", "_acme-challenge", "tok1")
+    for method, path, headers, body in fake.requests:
+        assert headers["Authorization"] == f"Bearer {API_KEY}"
+        assert headers["Accept"] == "application/json"
+        if body is not None:
+            assert headers["Content-Type"] == "application/json"
+        if method in ("POST", "DELETE"):
+            uuid.UUID(headers["Idempotency-Key"])        # a valid UUID
+        else:
+            assert "Idempotency-Key" not in headers
+
+
+def test_list_uses_name_and_type_filters(fake, no_sleep):
+    fake.add_record("example.com", "www", "A", "192.0.2.1")
+    fake.add_record("example.com", "_acme-challenge", "TXT", "t")
+    client = make_client(fake, no_sleep)
+    records = client.list_records("example.com", name="_acme-challenge", rtype="TXT")
+    assert [r["name"] for r in records] == ["_acme-challenge"]
+    assert fake.calls("GET")[0][1] == "/v1/dns/example.com?name=_acme-challenge&type=TXT"
+
+
+def test_zone_name_is_normalised_in_the_path(fake, no_sleep):
+    client = make_client(fake, no_sleep)
+    client.list_records("Example.COM.")
+    assert fake.calls("GET")[0][1] == "/v1/dns/example.com"
+
+
+def test_invalid_zone_name_is_rejected_before_any_request(fake, no_sleep):
+    client = make_client(fake, no_sleep)
+    with pytest.raises(errors.PluginError):
+        client.list_records("example.com/../../me")
+    assert fake.requests == []
+
+
 # ---------------------------------------------------------------- add
 
-def test_add_txt_record_posts_expected_payload_and_waits_for_task(fake, no_sleep):
+def test_add_txt_record_posts_documented_payload_and_waits_for_task(fake, no_sleep):
     client = make_client(fake, no_sleep)
     assert client.add_txt_record("example.com", "_acme-challenge", "tok1") is True
 
@@ -51,11 +92,9 @@ def test_add_txt_record_posts_expected_payload_and_waits_for_task(fake, no_sleep
     assert path == "/v1/dns/example.com"
     assert body == {"records": [{"name": "_acme-challenge", "type": "TXT",
                                  "fields": {"content": "tok1"}}]}
-    assert headers["Authorization"] == f"Bearer {API_KEY}"
-    assert headers["Idempotency-Key"]
     # list, post, then polled the task until success (1 scheduled + 1 success)
     polls = [r for r in fake.requests if r[1].startswith("/v1/tasks/")]
-    assert len(polls) == 2
+    assert [r[1] for r in polls] == ["/v1/tasks/928001"] * 2
 
 
 def test_add_is_idempotent_when_record_already_exists(fake, no_sleep):
@@ -65,8 +104,9 @@ def test_add_is_idempotent_when_record_already_exists(fake, no_sleep):
     assert fake.calls("POST") == []
 
 
-def test_existing_record_with_quoted_value_or_fqdn_name_is_recognised(fake, no_sleep):
-    fake.add_record("example.com", "_acme-challenge.example.com.", "TXT", '"tok1"')
+def test_existing_record_with_quoted_canonical_value_is_recognised(fake, no_sleep):
+    fake.canonical_txt_quotes = True
+    fake.add_record("example.com", "_acme-challenge", "TXT", "tok1")
     client = make_client(fake, no_sleep)
     assert client.add_txt_record("example.com", "_acme-challenge", "tok1") is False
 
@@ -92,6 +132,52 @@ def test_multi_label_relative_name(fake, no_sleep):
     assert fake.txt_values("example.com", "_acme-challenge.a.b") == ["tok3"]
 
 
+def test_add_survives_a_server_that_ignores_the_filters(fake, no_sleep):
+    """Matching is repeated client-side; unrelated records in the answer are harmless."""
+    fake.add_record("example.com", "_acme-challenge.other", "TXT", "tok1")
+    original = fake._dns
+
+    def unfiltered(method, zone, query, headers, body):
+        if method == "GET":
+            query = {}
+        return original(method, zone, query, headers, body)
+
+    fake._dns = unfiltered
+    client = make_client(fake, no_sleep)
+    assert client.add_txt_record("example.com", "_acme-challenge", "tok1") is True
+
+
+def test_post_409_already_exists_counts_as_success(fake, no_sleep):
+    fake.fail_next("POST", "/v1/dns/example.com", 409,
+                   {"code": "dns_record_already_exists", "message": "exists"})
+    client = make_client(fake, no_sleep)
+    assert client.add_txt_record("example.com", "_acme-challenge", "tok1") is False
+
+
+def test_post_409_coexistence_gets_a_hint(fake, no_sleep):
+    fake.fail_next("POST", "/v1/dns/example.com", 409,
+                   {"code": "dns_record_coexistence_not_allowed", "message": "CNAME exists"})
+    client = make_client(fake, no_sleep)
+    with pytest.raises(DreamHostError, match="CNAME"):
+        client.add_txt_record("example.com", "_acme-challenge", "tok1")
+    assert len(fake.calls("POST")) == 1        # not retried
+
+
+def test_result_unavailable_verifies_outcome_instead_of_blindly_retrying(fake, no_sleep):
+    original = fake._dns
+
+    def create_then_lose_result(method, zone, query, headers, body):
+        status, hdrs, payload = original(method, zone, query, headers, body)
+        if method == "POST":
+            return 409, {}, {"code": "idempotency_key_result_unavailable", "message": "gone"}
+        return status, hdrs, payload
+
+    fake._dns = create_then_lose_result
+    client = make_client(fake, no_sleep)
+    assert client.add_txt_record("example.com", "_acme-challenge", "tok1") is False  # exists now
+    assert len(fake.calls("POST")) == 1
+
+
 # ---------------------------------------------------------------- delete
 
 def test_delete_removes_only_our_value(fake, no_sleep):
@@ -105,6 +191,16 @@ def test_delete_removes_only_our_value(fake, no_sleep):
     assert body == {"record": {"name": "_acme-challenge", "type": "TXT", "value": "mine"}}
 
 
+def test_delete_sends_name_and_value_exactly_as_listed(fake, no_sleep):
+    fake.canonical_txt_quotes = True
+    fake.add_record("example.com", "_acme-challenge", "TXT", "mine")
+    client = make_client(fake, no_sleep)
+    assert client.delete_txt_record("example.com", "_acme-challenge", "mine") is True
+    assert fake.zones["example.com"] == []
+    assert fake.calls("DELETE")[0][3] == {
+        "record": {"name": "_acme-challenge", "type": "TXT", "value": '"mine"'}}
+
+
 def test_delete_missing_record_is_a_noop(fake, no_sleep):
     client = make_client(fake, no_sleep)
     assert client.delete_txt_record("example.com", "_acme-challenge", "nope") is False
@@ -114,7 +210,7 @@ def test_delete_missing_record_is_a_noop(fake, no_sleep):
 def test_delete_tolerates_record_vanishing_between_list_and_delete(fake, no_sleep):
     fake.add_record("example.com", "_acme-challenge", "TXT", "mine")
     fake.fail_next("DELETE", "/v1/dns/example.com", 404,
-                   {"code": "record_not_found", "message": "gone"})
+                   {"code": "dns_record_not_found", "message": "The DNS record was not found."})
     client = make_client(fake, no_sleep)
     assert client.delete_txt_record("example.com", "_acme-challenge", "mine") is False
 
@@ -124,49 +220,60 @@ def test_delete_refuses_protected_record(fake, no_sleep):
     client = make_client(fake, no_sleep)
     with pytest.raises(DreamHostError, match="protected"):
         client.delete_txt_record("example.com", "_acme-challenge", "mine")
+    assert fake.calls("DELETE") == []
 
 
-# ---------------------------------------------------------------- listing / zones
+def test_delete_403_dns_record_protected_is_reported(fake, no_sleep):
+    fake.add_record("example.com", "_acme-challenge", "TXT", "mine")
+    fake.zones["example.com"][0]["isProtected"] = False
+    original = fake._dns
 
-def test_list_records_follows_pagination_metadata(fake, no_sleep):
-    fake.page_size = 2
-    for i in range(5):
-        fake.add_record("example.com", f"host{i}", "A", f"192.0.2.{i}")
+    def protect_on_delete(method, zone, query, headers, body):
+        if method == "DELETE":
+            return 403, {}, {"code": "dns_record_protected", "message": "Protected."}
+        return original(method, zone, query, headers, body)
+
+    fake._dns = protect_on_delete
     client = make_client(fake, no_sleep)
-    assert len(client.list_records("example.com")) == 5
+    with pytest.raises(DreamHostError) as exc:
+        client.delete_txt_record("example.com", "_acme-challenge", "mine")
+    assert exc.value.code == "dns_record_protected" and exc.value.status == 403
 
+
+# ---------------------------------------------------------------- zones
 
 def test_find_zone_skips_unknown_zones_most_specific_first(fake, no_sleep):
     client = make_client(fake, no_sleep)
-    zone = client.find_zone(["_a.b.c.example.com", "b.c.example.com", "c.example.com",
-                             "example.com"])
+    fqdn = "_acme-challenge.a.b.c.example.com"
+    zone = client.find_zone(["a.b.c.example.com", "b.c.example.com", "c.example.com",
+                             "example.com"], fqdn=fqdn)
     assert zone == "example.com"
     listed = [r[1] for r in fake.calls("GET")]
-    assert listed[0] == "/v1/dns/_a.b.c.example.com" and listed[-1] == "/v1/dns/example.com"
+    assert listed[0] == "/v1/dns/a.b.c.example.com?name=_acme-challenge&type=TXT"
+    assert listed[-1] == "/v1/dns/example.com?name=_acme-challenge.a.b.c&type=TXT"
 
 
 def test_find_zone_not_found(fake, no_sleep):
     client = make_client(fake, no_sleep)
     with pytest.raises(errors.PluginError, match="Unable to find a DreamHost DNS zone"):
-        client.find_zone(["a.nowhere.test", "nowhere.test"])
+        client.find_zone(["a.nowhere.test", "nowhere.test"], fqdn="_acme-challenge.a.nowhere.test")
+
+
+def test_find_zone_treats_400_as_not_a_zone(fake, no_sleep):
+    fake.fail_next("GET", "/v1/dns/", 400, {"code": "invalid_parameter", "message": "bad"})
+    client = make_client(fake, no_sleep)
+    assert client.find_zone(["bad.example.com", "example.com"],
+                            fqdn="_acme-challenge.bad.example.com") == "example.com"
 
 
 def test_find_zone_surfaces_permission_error(fake, no_sleep):
-    fake.fail_next("GET", "/v1/dns/", 403, {
-        "code": "forbidden", "message": "no", "requiredPermissions": ["dns:read"]})
+    fake.permissions = {"dns:write"}
     client = make_client(fake, no_sleep)
     with pytest.raises(DreamHostError) as exc:
-        client.find_zone(["example.com"])
+        client.find_zone(["example.com"], fqdn="_acme-challenge.example.com")
     assert exc.value.status == 403
     assert exc.value.required_permissions == ["dns:read"]
     assert "dns:read" in str(exc.value)
-
-
-def test_invalid_zone_name_is_rejected_before_any_request(fake, no_sleep):
-    client = make_client(fake, no_sleep)
-    with pytest.raises(errors.PluginError):
-        client.list_records("example.com/../../me")
-    assert fake.requests == []
 
 
 # ---------------------------------------------------------------- errors & retries
@@ -185,39 +292,69 @@ def test_api_error_message_has_code_details_and_correlation(fake, no_sleep):
     assert API_KEY not in msg
 
 
+def test_correlation_id_falls_back_to_header(fake, no_sleep):
+    fake.fail_next("GET", "/v1/dns/example.com", 403,
+                   {"code": "forbidden", "message": "No."}, headers={"Correlation-ID": "hdr-1"})
+    client = make_client(fake, no_sleep)
+    with pytest.raises(DreamHostError) as exc:
+        client.list_records("example.com")
+    assert exc.value.correlation_id == "hdr-1"
+    assert "correlationId" in str(exc.value)
+
+
 def test_bad_key_gives_401_and_is_not_retried(fake, no_sleep):
     delays, sleep = no_sleep
     client = DreamHostClient("wrong", fake.url, sleep=sleep)
     with pytest.raises(DreamHostError) as exc:
         client.list_records("example.com")
-    assert exc.value.status == 401
+    assert exc.value.status == 401 and exc.value.code == "unauthorized"
     assert len(fake.requests) == 1 and delays == []
 
 
-@pytest.mark.parametrize("status", [500, 502, 503])
-def test_transient_server_errors_are_retried(fake, no_sleep, status):
-    fake.fail_next("GET", "/v1/dns/example.com", status, {"code": "oops", "message": "x"}, times=2)
+@pytest.mark.parametrize("status", [500, 503])
+def test_documented_transient_errors_are_retried(fake, no_sleep, status):
+    fake.fail_next("GET", "/v1/dns/example.com", status,
+                   {"code": "unavailable", "message": "x"}, times=2)
     client = make_client(fake, no_sleep)
     assert client.list_records("example.com") == []
     assert len(fake.calls("GET")) == 3
     assert len(no_sleep[0]) == 2
 
 
+@pytest.mark.parametrize("status", [400, 401, 403, 404])
+def test_client_errors_are_never_retried(fake, no_sleep, status):
+    fake.fail_next("GET", "/v1/dns/example.com", status, {"code": "x", "message": "y"}, times=3)
+    client = make_client(fake, no_sleep)
+    with pytest.raises(DreamHostError):
+        client.list_records("example.com")
+    assert len(fake.calls("GET")) == 1 and no_sleep[0] == []
+
+
+RATE_LIMIT_HEADERS = {"RateLimit-Limit": "500", "RateLimit-Remaining": "0",
+                      "RateLimit-Reset": "60"}
+
+
 def test_rate_limit_honours_retry_after(fake, no_sleep):
     fake.fail_next("GET", "/v1/dns/example.com", 429,
-                   {"code": "rate_limit_exceeded", "message": "slow down"},
-                   headers={"Retry-After": "7"})
+                   {"code": "rate_limit_exceeded", "message": "Too many requests. Please try again later."},
+                   headers={"Retry-After": "7", **RATE_LIMIT_HEADERS})
     client = make_client(fake, no_sleep)
     client.list_records("example.com")
     assert no_sleep[0] == [7.0]
+    assert len(fake.calls("GET")) == 2
 
 
-def test_retry_after_is_capped(fake, no_sleep):
-    fake.fail_next("GET", "/v1/dns/example.com", 429, {"code": "rate_limit_exceeded",
-                   "message": "x"}, headers={"Retry-After": "86400"})
+def test_rate_limit_longer_than_we_will_wait_fails_fast(fake, no_sleep):
+    fake.fail_next("DELETE", "/v1/dns/example.com", 429,
+                   {"code": "rate_limit_exceeded", "message": "Too many requests."},
+                   headers={"Retry-After": "3600", **RATE_LIMIT_HEADERS})
+    fake.add_record("example.com", "_acme-challenge", "TXT", "mine")
     client = make_client(fake, no_sleep)
-    client.list_records("example.com")
-    assert no_sleep[0] == [120.0]
+    with pytest.raises(DreamHostError, match="3600s") as exc:
+        client.delete_txt_record("example.com", "_acme-challenge", "mine")
+    assert exc.value.status == 429 and exc.value.code == "rate_limit_exceeded"
+    assert no_sleep[0] == []
+    assert len(fake.calls("DELETE")) == 1
 
 
 def test_gives_up_after_max_attempts(fake, no_sleep):
@@ -230,25 +367,54 @@ def test_gives_up_after_max_attempts(fake, no_sleep):
     assert len(fake.calls("GET")) == 3
 
 
-def test_409_operation_in_progress_is_retried_but_other_409_is_not(fake, no_sleep):
-    fake.fail_next("GET", "/v1/dns/example.com", 409,
-                   {"code": "operation_in_progress", "message": "busy"})
+@pytest.mark.parametrize("code", ["operation_in_progress", "idempotency_key_in_progress"])
+def test_409_codes_that_say_retry_are_retried(fake, no_sleep, code):
+    fake.fail_next("GET", "/v1/dns/example.com", 409, {"code": code, "message": "busy"})
     client = make_client(fake, no_sleep)
     client.list_records("example.com")
     assert len(fake.calls("GET")) == 2
 
-    fake.fail_next("GET", "/v1/dns/example.com", 409, {"code": "conflict", "message": "no"})
+
+@pytest.mark.parametrize("code", ["idempotency_key_conflict", "dns_record_coexistence_not_allowed",
+                                  "conflict"])
+def test_other_409_codes_are_not_retried(fake, no_sleep, code):
+    fake.fail_next("GET", "/v1/dns/example.com", 409, {"code": code, "message": "no"})
+    client = make_client(fake, no_sleep)
     with pytest.raises(DreamHostError):
         client.list_records("example.com")
+    assert len(fake.calls("GET")) == 1
 
 
-def test_write_retry_reuses_idempotency_key(fake, no_sleep):
-    fake.fail_next("POST", "/v1/dns/example.com", 503, {"code": "unavailable", "message": "x"})
+def test_write_retry_reuses_idempotency_key_and_does_not_duplicate(fake, no_sleep):
+    """A timed-out/failed POST that DreamHost did execute is replayed, not repeated."""
+    original = fake._dns
+    seen = {"n": 0}
+
+    def execute_then_503(method, zone, query, headers, body):
+        result = original(method, zone, query, headers, body)
+        if method == "POST" and seen["n"] == 0:
+            seen["n"] += 1
+            return 503, {}, {"code": "service_unavailable", "message": "try later"}
+        return result
+
+    fake._dns = execute_then_503
     client = make_client(fake, no_sleep)
-    client.add_txt_record("example.com", "_acme-challenge", "tok1")
+    assert client.add_txt_record("example.com", "_acme-challenge", "tok1") is True
     posts = fake.calls("POST")
     assert len(posts) == 2
     assert posts[0][2]["Idempotency-Key"] == posts[1][2]["Idempotency-Key"]
+    assert fake.txt_values("example.com", "_acme-challenge") == ["tok1"]   # exactly one record
+
+
+def test_idempotency_key_reuse_with_other_body_is_a_409_conflict(fake, no_sleep):
+    key = str(uuid.uuid4())
+    body = {"records": [{"name": "a", "type": "TXT", "fields": {"content": "1"}}]}
+    other = {"records": [{"name": "b", "type": "TXT", "fields": {"content": "2"}}]}
+    headers = {"Authorization": f"Bearer {API_KEY}", "Idempotency-Key": key}
+    ok = requests.post(fake.url + "/dns/example.com", json=body, headers=headers)
+    assert ok.status_code == 202
+    again = requests.post(fake.url + "/dns/example.com", json=other, headers=headers)
+    assert again.status_code == 409 and again.json()["code"] == "idempotency_key_conflict"
 
 
 def test_connection_errors_are_retried_then_reported():
@@ -266,10 +432,16 @@ def test_connection_errors_are_retried_then_reported():
 
 
 def test_non_json_error_body(fake, no_sleep):
-    fake.fail_next("GET", "/v1/dns/example.com", 400, None)  # body None -> empty
+    fake.fail_next("GET", "/v1/dns/example.com", 400, None)
     client = make_client(fake, no_sleep)
     with pytest.raises(DreamHostError, match="HTTP 400"):
         client.list_records("example.com")
+
+
+def test_create_validation_error_from_server_is_surfaced(fake, no_sleep):
+    client = make_client(fake, no_sleep)
+    with pytest.raises(DreamHostError, match="relative name"):
+        client.add_txt_record("example.com", "_acme-challenge.example.com.", "tok")
 
 
 # ---------------------------------------------------------------- tasks
@@ -294,14 +466,24 @@ def test_task_timeout(fake, no_sleep):
         client.add_txt_record("example.com", "_acme-challenge", "tok1")
 
 
-def test_immediate_success_needs_no_polling(fake, no_sleep):
-    # A server that answers 200 {"status": "success"} with no task id.
-    fake.zones["example.com"] = []
-    original = fake._new_task
-    fake._new_task = lambda: {"status": "success"}
-    try:
-        client = make_client(fake, no_sleep)
+def test_task_lookup_404_is_an_error(fake, no_sleep):
+    fake.fail_next("GET", "/v1/tasks/", 404, {"code": "task_not_found", "message": "No task."})
+    client = make_client(fake, no_sleep)
+    with pytest.raises(DreamHostError) as exc:
         client.add_txt_record("example.com", "_acme-challenge", "tok1")
-    finally:
-        fake._new_task = original
-    assert not [r for r in fake.requests if r[1].startswith("/v1/tasks/")]
+    assert exc.value.status == 404
+
+
+@pytest.mark.parametrize("bad", ["0123", "abc", "9/../me", ""])
+def test_task_id_must_be_a_positive_decimal_string(fake, no_sleep, bad):
+    client = make_client(fake, no_sleep)
+    with pytest.raises(DreamHostError, match="invalid task id"):
+        client._wait_for_task({"status": "scheduled", "taskId": bad or "x"}, "testing")
+    assert fake.requests == []
+
+
+def test_immediate_success_needs_no_polling(fake, no_sleep):
+    client = make_client(fake, no_sleep)
+    client._wait_for_task({"status": "success", "taskId": "1"}, "testing")
+    client._wait_for_task({"status": "success"}, "testing")
+    assert fake.requests == []

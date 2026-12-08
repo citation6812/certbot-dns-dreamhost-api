@@ -107,7 +107,7 @@ def test_zone_override(tmp_path, fake):
     auth._perform("x.y.example.com", "_acme-challenge.x.y.example.com", "tokD")
     assert fake.txt_values("example.com", "_acme-challenge.x.y") == ["tokD"]
     # the override means no zone probing at all
-    assert [r[1] for r in fake.calls("GET")] == ["/v1/dns/example.com"]
+    assert {r[1].split("?")[0] for r in fake.calls("GET")} == {"/v1/dns/example.com"}
 
 
 def test_zone_override_must_contain_the_name(tmp_path, fake):
@@ -142,6 +142,34 @@ def test_cleanup_never_raises_and_warns(tmp_path, fake, caplog):
     auth._cleanup("example.com", "_acme-challenge.example.com", "tokA")  # must not raise
     assert "Unable to remove the TXT record" in caplog.text
     assert API_KEY not in caplog.text
+
+
+def test_cleanup_deletes_with_the_value_dreamhost_returned(tmp_path, fake):
+    """DreamHost: 'do not reconstruct the value' - use name/value exactly as listed."""
+    fake.canonical_txt_quotes = True
+    auth = make_auth(tmp_path, fake)
+    auth._setup_credentials()
+    auth._perform("example.com", "_acme-challenge.example.com", "tokQ")
+    assert fake.zones["example.com"][0]["value"] == '"tokQ"'
+    auth._cleanup("example.com", "_acme-challenge.example.com", "tokQ")
+    assert fake.zones["example.com"] == []
+    assert fake.calls("DELETE")[0][3]["record"]["value"] == '"tokQ"'
+
+
+def test_missing_read_permission_is_explained(tmp_path, fake):
+    fake.permissions = {"dns:write"}
+    auth = make_auth(tmp_path, fake)
+    auth._setup_credentials()
+    with pytest.raises(errors.PluginError, match="required permissions: dns:read"):
+        auth._perform("example.com", "_acme-challenge.example.com", "tok")
+
+
+def test_missing_write_permission_is_explained(tmp_path, fake):
+    fake.permissions = {"dns:read"}
+    auth = make_auth(tmp_path, fake)
+    auth._setup_credentials()
+    with pytest.raises(errors.PluginError, match="required permissions: dns:write"):
+        auth._perform("example.com", "_acme-challenge.example.com", "tok")
 
 
 def test_cleanup_when_record_already_gone(tmp_path, fake):
