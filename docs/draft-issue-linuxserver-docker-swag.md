@@ -19,7 +19,7 @@ been updated since 2022.
 ### Proposal
 
 Replace `certbot-dns-dreamhost` in the Dockerfile's plugin list with
-[`certbot-dns-dreamhost-v1`](https://pypi.org/project/certbot-dns-dreamhost-v1/) ([source](https://github.com/CHANGE-ME/certbot-dns-dreamhost-v1), MIT),
+[`certbot-dns-dreamhost-v1`](https://pypi.org/project/certbot-dns-dreamhost-v1/) ([source](https://github.com/citation6812/certbot-dns-dreamhost-v1), MIT),
 a maintained plugin for DreamHost's new `/v1` API. It is designed as a drop-in:
 
 * Same Certbot plugin name `dns-dreamhost`, so `DNSPLUGIN=dreamhost`, `cli.ini` (`dns-dreamhost-credentials`,
