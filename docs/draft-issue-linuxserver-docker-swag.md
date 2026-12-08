@@ -1,5 +1,5 @@
 <!--
-DRAFT. Do not post until certbot-dns-dreamhost-v1 is published on PyPI and you have tried it in your own SWAG.
+DRAFT. Do not post until certbot-dns-dreamhost-api is published on PyPI and you have tried it in your own SWAG.
 Target: https://github.com/linuxserver/docker-swag/issues  (or a PR, see the end)
 -->
 
@@ -19,7 +19,7 @@ been updated since 2022.
 ### Proposal
 
 Replace `certbot-dns-dreamhost` in the Dockerfile's plugin list with
-[`certbot-dns-dreamhost-v1`](https://pypi.org/project/certbot-dns-dreamhost-v1/) ([source](https://github.com/citation6812/certbot-dns-dreamhost-v1), MIT),
+[`certbot-dns-dreamhost-api`](https://pypi.org/project/certbot-dns-dreamhost-api/) ([source](https://github.com/citation6812/certbot-dns-dreamhost-api), MIT),
 a maintained plugin for DreamHost's new `/v1` API. It is designed as a drop-in:
 
 * Same Certbot plugin name `dns-dreamhost`, so `DNSPLUGIN=dreamhost`, `cli.ini` (`dns-dreamhost-credentials`,
@@ -31,14 +31,14 @@ a maintained plugin for DreamHost's new `/v1` API. It is designed as a drop-in:
 
 Required changes:
 
-1. `Dockerfile`: `certbot-dns-dreamhost` -> `certbot-dns-dreamhost-v1` (the two packages register the same plugin name,
+1. `Dockerfile`: `certbot-dns-dreamhost` -> `certbot-dns-dreamhost-api` (the two packages register the same plugin name,
    so they cannot both be installed; Certbot errors with "Duplicate plugin name dns-dreamhost").
 2. `root/defaults/dns-conf/dreamhost.ini`: update the instructions link and sample (only `dns_dreamhost_api_key` is
    needed now; users must create a new DreamHost API key with DNS access, legacy keys don't work).
 3. README/docs: note that a new-style DreamHost API key is required.
 
 Until then, SWAG users can switch with a `/custom-cont-init.d` script that runs
-`/lsiopy/bin/pip uninstall -y certbot-dns-dreamhost && /lsiopy/bin/pip install certbot-dns-dreamhost-v1`
+`/lsiopy/bin/pip uninstall -y certbot-dns-dreamhost && /lsiopy/bin/pip install certbot-dns-dreamhost-api`
 (see the plugin's README). Note the `universal-package-install` mod alone does not work for this, because it installs
 the package while the old plugin is still present.
 

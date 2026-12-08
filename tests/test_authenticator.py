@@ -4,8 +4,8 @@ import pytest
 from certbot import errors
 import os
 
-from certbot_dns_dreamhost_v1 import dns_dreamhost
-from certbot_dns_dreamhost_v1.dns_dreamhost import Authenticator
+from certbot_dns_dreamhost_api import dns_dreamhost
+from certbot_dns_dreamhost_api.dns_dreamhost import Authenticator
 
 from conftest import API_KEY
 
@@ -44,7 +44,7 @@ def test_entry_point_is_registered_with_the_old_plugin_name():
     from importlib.metadata import entry_points
     eps = entry_points(group="certbot.plugins")
     ours = [e for e in eps if e.name == "dns-dreamhost"
-            and e.value == "certbot_dns_dreamhost_v1.dns_dreamhost:Authenticator"]
+            and e.value == "certbot_dns_dreamhost_api.dns_dreamhost:Authenticator"]
     assert ours, "package is not installed (pip install -e .)"
 
 

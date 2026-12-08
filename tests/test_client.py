@@ -5,7 +5,7 @@ import pytest
 import requests
 from certbot import errors
 
-from certbot_dns_dreamhost_v1.client import (
+from certbot_dns_dreamhost_api.client import (
     DEFAULT_BASE_URL, DreamHostClient, DreamHostError, normalize_base_url)
 
 from conftest import API_KEY

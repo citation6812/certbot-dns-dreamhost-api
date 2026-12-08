@@ -1,14 +1,26 @@
-# certbot-dns-dreamhost-v1
+# certbot-dns-dreamhost-api
 
-A [Certbot](https://certbot.eff.org/) DNS-01 authenticator plugin for **DreamHost's new `/v1` API**.
+A [Certbot](https://certbot.eff.org/) DNS-01 authenticator plugin for **DreamHost's new DNS API**:
+`https://api.dreamhost.com/v1`, which replaced DreamHost's retired legacy API.
 
-DreamHost retired its legacy API (the `?cmd=dns-add_record` one) in late November 2026, and legacy API keys
-stopped working. The existing `certbot-dns-dreamhost` 1.0 plugin (2022) only speaks the legacy API, so
-certificate issuance and renewal through it fail. This plugin does the same job against the new API.
+## Which API, and how this differs from the old plugin
 
-It is a drop-in replacement: the Certbot plugin name is still **`dns-dreamhost`**, and the credentials
-keys are still **`dns_dreamhost_api_key`** and **`dns_dreamhost_baseurl`**. Only the package name changed
-(`certbot-dns-dreamhost-v1`). Wildcard certificates work.
+DreamHost retired its legacy API (the `https://api.dreamhost.com/?cmd=dns-add_record...` style, with the key in the
+query string) in late November 2026, and legacy API keys stopped working. The old `certbot-dns-dreamhost` 1.0 plugin
+(2022) only speaks the legacy API, so issuance and renewal through it fail. This plugin does the same job against the new
+`/v1` API.
+
+| | Old `certbot-dns-dreamhost` 1.0 | This plugin (`certbot-dns-dreamhost-api`) |
+| --- | --- | --- |
+| DreamHost API | Legacy (`?cmd=dns-...`), retired | New `/v1` (JSON, `Authorization: Bearer <key>`) |
+| API key | Legacy key (no longer works) | New-style key with DNS: Full Access |
+| Certbot plugin name | `dns-dreamhost` | `dns-dreamhost` (same) |
+| Credentials ini keys | `dns_dreamhost_api_key`, `dns_dreamhost_baseurl` | Same names; `baseurl` is optional now |
+| Behaviour | Add/remove TXT via legacy commands | Finds the zone, waits for DreamHost's async tasks, keeps other TXT values at the same name, retries rate limits safely |
+
+It is a drop-in replacement for the old plugin in Certbot and SWAG: same plugin name and same credentials keys, so
+command lines, renewal configs and SWAG's `DNSPLUGIN=dreamhost` stay the same. The old package must be **uninstalled**
+first, because two packages cannot register the same plugin name (see [Install](#install)). Wildcard certificates work.
 
 > Unofficial. Not affiliated with or endorsed by DreamHost.
 
@@ -28,14 +40,14 @@ keys are still **`dns_dreamhost_api_key`** and **`dns_dreamhost_baseurl`**. Only
 ## Install
 
 ```bash
-pip install certbot-dns-dreamhost-v1
+pip install certbot-dns-dreamhost-api
 ```
 
 Install it into the **same Python environment as Certbot**, and **remove the old plugin first**:
 
 ```bash
 pip uninstall -y certbot-dns-dreamhost
-pip install certbot-dns-dreamhost-v1
+pip install certbot-dns-dreamhost-api
 ```
 
 The old and new packages both register the Certbot plugin name `dns-dreamhost`. Certbot refuses to load
@@ -44,7 +56,7 @@ two plugins with the same name (`Duplicate plugin name dns-dreamhost ...`), so o
 Check it loaded:
 
 ```bash
-certbot plugins        # should list "dns-dreamhost" with certbot_dns_dreamhost_v1 as the entry point
+certbot plugins        # should list "dns-dreamhost" with certbot_dns_dreamhost_api as the entry point
 ```
 
 ## Credentials file
@@ -100,7 +112,7 @@ package, and put the new key in the credentials file SWAG already uses.
    You can delete the `dns_dreamhost_baseurl` line, or leave it.
 3. **Swap the plugin at every container start** with a custom init script. Create a folder, e.g.
    `./swag/custom-cont-init.d/`, put [`examples/swag-custom-cont-init.sh`](examples/swag-custom-cont-init.sh) in it
-   as `10-dreamhost-v1.sh`, make it executable and root-owned, and mount it read-only:
+   as `10-dreamhost-api.sh`, make it executable and root-owned, and mount it read-only:
    ```yaml
    services:
      swag:
@@ -113,29 +125,29 @@ package, and put the new key in the credentials file SWAG already uses.
    ```bash
    #!/bin/bash
    /lsiopy/bin/pip uninstall -y certbot-dns-dreamhost || true
-   /lsiopy/bin/pip install --no-cache-dir -U certbot-dns-dreamhost-v1
+   /lsiopy/bin/pip install --no-cache-dir -U certbot-dns-dreamhost-api
    ```
    (SWAG's Certbot lives in the `/lsiopy` virtualenv. The script has to run on every start because recreating the
    container resets the venv.) Recreate the container and check the log for
-   `swapping certbot-dns-dreamhost for certbot-dns-dreamhost-v1`.
+   `swapping certbot-dns-dreamhost for certbot-dns-dreamhost-api`.
 4. **Verify without touching a certificate:**
    ```bash
-   docker exec swag certbot plugins | grep -A5 dns-dreamhost    # entry point must say certbot_dns_dreamhost_v1
+   docker exec swag certbot plugins | grep -A5 dns-dreamhost    # entry point must say certbot_dns_dreamhost_api
    ```
 
 Notes:
 
-* Don't use the `universal-package-install` mod (`INSTALL_PIP_PACKAGES=certbot-dns-dreamhost-v1`) *on its own*:
+* Don't use the `universal-package-install` mod (`INSTALL_PIP_PACKAGES=certbot-dns-dreamhost-api`) *on its own*:
   SWAG runs it before its own plugin check, while the old plugin is still installed, and Certbot then fails with the
   duplicate-name error described above. Uninstall the old package in a custom init script, as shown.
 * SWAG renews with `certbot renew` from cron inside the container; that picks up the new plugin because the init
   script has already run by then. The renewal config in `/config/etc/letsencrypt/renewal/*.conf` needs no changes.
-* Pin a version (`certbot-dns-dreamhost-v1==1.0.0`) once you have tested one.
+* Pin a version (`certbot-dns-dreamhost-api==1.0.0`) once you have tested one.
 
 ## Migrating from `certbot-dns-dreamhost` (old plugin)
 
 1. Create a new DreamHost API key (DNS: Full Access). Old keys are dead.
-2. `pip uninstall certbot-dns-dreamhost`, then `pip install certbot-dns-dreamhost-v1`.
+2. `pip uninstall certbot-dns-dreamhost`, then `pip install certbot-dns-dreamhost-api`.
 3. Replace the key in your credentials file. Keep the file name and the variable names. `dns_dreamhost_baseurl`
    can stay or go.
 4. Nothing changes in your Certbot command line, renewal configs, or SWAG variables.
@@ -203,7 +215,7 @@ timeout. If a real run shows a different shape, the fix is local to `client.py`.
 Written with AI assistance (Grok Bot); reviewed, tested against the live DreamHost API, and maintained by Christopher Ryman.
 
 ```bash
-git clone <this repo> && cd certbot-dns-dreamhost-v1
+git clone <this repo> && cd certbot-dns-dreamhost-api
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[test]"
 python -m pytest
