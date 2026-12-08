@@ -224,6 +224,10 @@ python -m pytest
 The tests never touch the network: they run the plugin against a small stateful fake of the DreamHost API served from
 a local port (`tests/conftest.py`). Please keep it that way; a test run must never write to a real DNS zone.
 
+## Disclaimer
+
+This is an independent project. It is not affiliated with, endorsed by, or supported by DreamHost. Use it at your own risk. It changes live DNS records (temporary TXT records for certificate validation), and a mistake or an API change on DreamHost's side could break your DNS. Test with a throwaway record first and keep a copy of your DNS settings. The software is provided "as is", without warranty of any kind, and the authors are not liable for any damage, downtime, or loss arising from its use. See [LICENSE](LICENSE) for the full terms.
+
 ## License
 
 [MIT](LICENSE), copyright (c) 2026 Christopher Ryman.
