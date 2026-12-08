@@ -159,8 +159,9 @@ For each challenge (`_acme-challenge.<domain>`):
    does not try to change it.
 3. **Wait for the task.** The POST returns `202` with a `taskId` (a decimal string); `GET /v1/tasks/{taskId}` is polled
    until `success` (`failure`/`died`/`killed`/`canceled` raise an error; it gives up after `dns_dreamhost_task_timeout`).
-   Tasks are queued and can take several minutes, so the first poll comes after 5 s and the delay then grows to 20 s
-   (keeping API calls low). Then Certbot sleeps `propagation-seconds`.
+   Tasks are queued and can take several minutes, so the plugin waits 30 s before the first status check and
+   then checks every 60 s (no backoff). That keeps the number of API calls low. Then Certbot sleeps
+   `propagation-seconds`.
 4. **Clean up.** The record is listed again and `DELETE /v1/dns/{zone}` is sent with the record's `name`, `type` and
    `value` **exactly as DreamHost returned them** (the API says not to reconstruct the value). Only that value is removed.
    A cleanup problem is logged as a warning (with what to delete by hand), never raised, so it can't hide the result of

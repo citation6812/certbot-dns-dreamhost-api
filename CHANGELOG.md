@@ -19,3 +19,5 @@ Aligned with DreamHost's official API reference:
   (replaces `certbot-dns-dreamhost` 1.0, which used the retired legacy API).
 - Same Certbot plugin name (`dns-dreamhost`) and credentials keys
   (`dns_dreamhost_api_key`, `dns_dreamhost_baseurl`) as the old plugin.
+- Task status polling now waits 30 s before the first check and then checks every 60 s (replacing the 5 s/growing-to-20 s backoff),
+  which keeps API calls low while DreamHost's queued DNS tasks take minutes.

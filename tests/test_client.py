@@ -14,6 +14,7 @@ from conftest import API_KEY
 def make_client(fake, no_sleep, **kw):
     delays, sleep = no_sleep
     kw.setdefault("task_poll_interval", 0.0)
+    kw.setdefault("task_first_poll_delay", 0.0)
     return DreamHostClient(API_KEY, fake.url, sleep=sleep, **kw)
 
 
@@ -461,7 +462,7 @@ def test_task_timeout(fake, no_sleep):
         now[0] += 1.0
 
     client = DreamHostClient(API_KEY, fake.url, sleep=sleep, monotonic=lambda: now[0],
-                             task_timeout=5, task_poll_interval=1)
+                             task_timeout=5, task_poll_interval=1, task_first_poll_delay=1)
     with pytest.raises(DreamHostError, match="Timed out"):
         client.add_txt_record("example.com", "_acme-challenge", "tok1")
 
@@ -489,13 +490,21 @@ def test_immediate_success_needs_no_polling(fake, no_sleep):
     assert fake.requests == []
 
 
-def test_task_polling_waits_first_and_backs_off(fake, no_sleep):
-    fake.task_polls_needed = 6
+def test_task_polling_waits_30s_then_checks_every_60s(fake, no_sleep):
+    fake.task_polls_needed = 4
     delays, sleep = no_sleep
-    client = DreamHostClient(API_KEY, fake.url, sleep=sleep, task_poll_interval=5,
-                             task_poll_max_interval=20)
+    client = DreamHostClient(API_KEY, fake.url, sleep=sleep)   # default schedule
     client.add_txt_record("example.com", "_acme-challenge", "tok1")
-    # slept before every poll, with a growing, capped delay; no poll without a prior wait
-    assert delays == [5, 7.5, 11.25, 16.875, 20, 20, 20]
+    assert delays == [30.0, 60.0, 60.0, 60.0, 60.0]   # no exponential backoff
     polls = [r for r in fake.requests if r[1].startswith("/v1/tasks/")]
     assert len(polls) == len(delays)
+    assert client.task_timeout == 900.0
+
+
+def test_default_schedule_constants():
+    import inspect
+    sig = inspect.signature(DreamHostClient.__init__)
+    assert sig.parameters["task_first_poll_delay"].default == 30.0
+    assert sig.parameters["task_poll_interval"].default == 60.0
+    assert sig.parameters["task_timeout"].default == 900.0
+    assert "task_poll_max_interval" not in sig.parameters

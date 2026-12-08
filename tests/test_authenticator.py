@@ -16,7 +16,7 @@ def fast_tasks(monkeypatch):
     original = dns_dreamhost.DreamHostClient.__init__
 
     def init(self, *args, **kwargs):
-        kwargs.setdefault("task_poll_interval", 0.0)
+        kwargs.setdefault("task_poll_interval", 0.0); kwargs.setdefault("task_first_poll_delay", 0.0)
         kwargs["sleep"] = lambda s: None
         original(self, *args, **kwargs)
 
