@@ -1,9 +1,10 @@
 <!--
-DRAFT. Do not post until certbot-dns-dreamhost-api is published on PyPI and you have tried it in your own SWAG.
+DRAFT. Do not post until certbot-dns-dreamhost-api is published on PyPI and the SWAG custom-plugin
+method (DNSPLUGIN=dreamhost-api) has been retested against Let's Encrypt staging.
 Target: https://github.com/linuxserver/docker-swag/issues  (or a PR, see the end)
 -->
 
-**Title:** DreamHost DNS validation broken since DreamHost retired its legacy API - switch `DNSPLUGIN=dreamhost` to a plugin for the new API
+**Title:** DreamHost DNS validation broken since DreamHost retired its legacy API - add `DNSPLUGIN=dreamhost-api` (new `/v1` API plugin)
 
 **Body:**
 
@@ -18,32 +19,42 @@ been updated since 2022.
 
 ### Proposal
 
-Replace `certbot-dns-dreamhost` in the Dockerfile's plugin list with
-[`certbot-dns-dreamhost-api`](https://pypi.org/project/certbot-dns-dreamhost-api/) ([source](https://github.com/citation6812/certbot-dns-dreamhost-api), MIT),
-a maintained plugin for DreamHost's new `/v1` API. It is designed as a drop-in:
+Add [`certbot-dns-dreamhost-api`](https://pypi.org/project/certbot-dns-dreamhost-api/)
+([source](https://github.com/citation6812/certbot-dns-dreamhost-api), MIT), a maintained plugin for DreamHost's new
+`/v1` API, as a **new** `DNSPLUGIN` option, `dreamhost-api`, next to the existing `dreamhost`:
 
-* Same Certbot plugin name `dns-dreamhost`, so `DNSPLUGIN=dreamhost`, `cli.ini` (`dns-dreamhost-credentials`,
-  `dns-dreamhost-propagation-seconds`) and existing renewal configs keep working unchanged.
-* Same credential keys (`dns_dreamhost_api_key`, `dns_dreamhost_baseurl`); a leftover legacy `baseurl` is upgraded to `/v1`.
-* Default propagation 120 s (same as the old plugin), so `PROPAGATION` behaves the same.
-* Handles zone discovery, wildcard + apex certs (several TXT values at one name), DreamHost's async tasks, rate limits and retries.
-  Unit tests run against a local fake of the API.
+* Certbot plugin name `dns-dreamhost-api`, distinct from the old plugin's `dns-dreamhost`, so both packages can be
+  installed in the same image without Certbot's "Duplicate plugin name" error. Existing `DNSPLUGIN=dreamhost` users
+  keep the old behaviour until they choose to switch.
+* Credentials file `/config/dns-conf/dreamhost-api.ini` with `dns_dreamhost_api_api_key` (new-style DreamHost API key
+  with DNS access; legacy keys don't work).
+* Default propagation 120 s, same as the old plugin.
+* Finds the zone, handles wildcard + apex certs (several TXT values at one name), waits for DreamHost's async tasks,
+  handles rate limits and retries. Unit tests run against a local fake of the API.
 
-Required changes:
+Suggested changes:
 
-1. `Dockerfile`: `certbot-dns-dreamhost` -> `certbot-dns-dreamhost-api` (the two packages register the same plugin name,
-   so they cannot both be installed; Certbot errors with "Duplicate plugin name dns-dreamhost").
-2. `root/defaults/dns-conf/dreamhost.ini`: update the instructions link and sample (only `dns_dreamhost_api_key` is
-   needed now; users must create a new DreamHost API key with DNS access, legacy keys don't work).
-3. README/docs: note that a new-style DreamHost API key is required.
+1. `Dockerfile`: add `certbot-dns-dreamhost-api` to the plugin list (keep `certbot-dns-dreamhost`).
+2. Add `root/defaults/dns-conf/dreamhost-api.ini` with the sample key `dns_dreamhost_api_api_key`.
+3. README/docs: list `dreamhost-api` among the `DNSPLUGIN` options and note that a new-style DreamHost API key is
+   required. Optionally mark `dreamhost` as broken since the legacy API was retired.
 
-Until then, SWAG users can switch by overriding the container entrypoint to run
-`/lsiopy/bin/pip uninstall -y certbot-dns-dreamhost; /lsiopy/bin/pip install certbot-dns-dreamhost-api && exec /init`
-(see the plugin's README; tested with 5.10.0-ls505). A `/custom-cont-init.d` script is too late for a first issuance,
-because SWAG requests the missing certificate before it runs those scripts, and the `universal-package-install` mod
-alone does not work either, because it installs the package while the old plugin is still present.
+Alternatively, if you prefer to replace the old plugin outright: point `DNSPLUGIN=dreamhost` at this plugin. That
+would need the plugin to register as `dns-dreamhost` again, or a small mapping in `init-certbot-config`, and would
+change behaviour for existing DreamHost users on upgrade.
 
-Happy to open a PR for the Dockerfile and `dreamhost.ini` change if you prefer.
+Until then, SWAG users can use the official custom-plugin method without waiting for this change:
+
+```yaml
+- VALIDATION=dns
+- DNSPLUGIN=dreamhost-api
+- DOCKER_MODS=linuxserver/mods:universal-package-install
+- INSTALL_PIP_PACKAGES=certbot-dns-dreamhost-api
+```
+
+with the credentials in `/config/dns-conf/dreamhost-api.ini`.
+
+Happy to open a PR for the Dockerfile and `dreamhost-api.ini` if you prefer.
 
 ### Environment
 

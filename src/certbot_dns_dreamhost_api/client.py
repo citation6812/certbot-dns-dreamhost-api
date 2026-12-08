@@ -73,7 +73,7 @@ class DreamHostError(errors.PluginError):
 
 
 def normalize_base_url(value: Optional[str]) -> str:
-    """Turn the (optional) ``dns_dreamhost_baseurl`` setting into the ``/v1`` base URL.
+    """Turn the (optional) ``dns_dreamhost_api_baseurl`` setting into the ``/v1`` base URL.
 
     The old plugin's credentials file used ``https://api.dreamhost.com/`` (the legacy
     endpoint). That value is accepted and upgraded to ``https://api.dreamhost.com/v1`` so
@@ -86,12 +86,12 @@ def normalize_base_url(value: Optional[str]) -> str:
     parsed = urlparse(raw)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise errors.PluginError(
-            f"dns_dreamhost_baseurl {raw!r} is not a valid http(s) URL; "
+            f"dns_dreamhost_api_baseurl {raw!r} is not a valid http(s) URL; "
             f"leave it out to use {DEFAULT_BASE_URL}.")
     host = (parsed.hostname or "").lower()
     if parsed.scheme == "http" and host not in ("localhost", "127.0.0.1", "::1"):
         raise errors.PluginError(
-            "dns_dreamhost_baseurl must use https (the API key would be sent unencrypted).")
+            "dns_dreamhost_api_baseurl must use https (the API key would be sent unencrypted).")
     path = parsed.path.rstrip("/")
     if path == "":
         path = "/v1"  # legacy-style value such as https://api.dreamhost.com/
@@ -324,7 +324,7 @@ class DreamHostClient:
             "Unable to find a DreamHost DNS zone for this domain. Tried: "
             + ", ".join(candidates)
             + ". Check that the domain's DNS is hosted at DreamHost and that the API key "
-              "belongs to the same account (or set dns_dreamhost_zone).")
+              "belongs to the same account (or set dns_dreamhost_api_zone).")
 
     @staticmethod
     def _matching(records: List[Dict[str, Any]], zone: str, name: str,

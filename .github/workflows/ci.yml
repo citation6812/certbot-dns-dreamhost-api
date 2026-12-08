@@ -27,7 +27,7 @@ jobs:
       - name: Unit tests (local fake DreamHost API, no network)
         run: python -m pytest -v
       - name: Certbot discovers the plugin
-        run: certbot plugins --config-dir /tmp/c --work-dir /tmp/w --logs-dir /tmp/l 2>&1 | grep -A4 "dns-dreamhost"
+        run: certbot plugins --config-dir /tmp/c --work-dir /tmp/w --logs-dir /tmp/l 2>&1 | grep -A4 "dns-dreamhost-api"
 
   build:
     runs-on: ubuntu-latest

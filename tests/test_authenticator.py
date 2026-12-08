@@ -25,25 +25,25 @@ def fast_tasks(monkeypatch):
 
 def write_creds(tmp_path, fake, extra="", key=API_KEY, baseurl=True):
     path = tmp_path / "dreamhost.ini"
-    lines = [f'dns_dreamhost_api_key = "{key}"']
+    lines = [f'dns_dreamhost_api_api_key = "{key}"']
     if baseurl:
-        lines.append(f'dns_dreamhost_baseurl = "{fake.url}"')
+        lines.append(f'dns_dreamhost_api_baseurl = "{fake.url}"')
     path.write_text("\n".join(lines) + "\n" + extra)
     os.chmod(str(path), 0o600)
     return str(path)
 
 
 def make_auth(tmp_path, fake, **kw):
-    config = mock.MagicMock(dns_dreamhost_credentials=write_creds(tmp_path, fake, **kw),
-                            dns_dreamhost_propagation_seconds=0)
-    auth = Authenticator(config, "dns-dreamhost")
+    config = mock.MagicMock(dns_dreamhost_api_credentials=write_creds(tmp_path, fake, **kw),
+                            dns_dreamhost_api_propagation_seconds=0)
+    auth = Authenticator(config, "dns-dreamhost-api")
     return auth
 
 
-def test_entry_point_is_registered_with_the_old_plugin_name():
+def test_entry_point_is_registered_as_dns_dreamhost_api():
     from importlib.metadata import entry_points
     eps = entry_points(group="certbot.plugins")
-    ours = [e for e in eps if e.name == "dns-dreamhost"
+    ours = [e for e in eps if e.name == "dns-dreamhost-api"
             and e.value == "certbot_dns_dreamhost_api.dns_dreamhost:Authenticator"]
     assert ours, "package is not installed (pip install -e .)"
 
@@ -102,7 +102,7 @@ def test_existing_record_is_reused(tmp_path, fake):
 
 
 def test_zone_override(tmp_path, fake):
-    auth = make_auth(tmp_path, fake, extra='dns_dreamhost_zone = "example.com"\n')
+    auth = make_auth(tmp_path, fake, extra='dns_dreamhost_api_zone = "example.com"\n')
     auth._setup_credentials()
     auth._perform("x.y.example.com", "_acme-challenge.x.y.example.com", "tokD")
     assert fake.txt_values("example.com", "_acme-challenge.x.y") == ["tokD"]
@@ -111,7 +111,7 @@ def test_zone_override(tmp_path, fake):
 
 
 def test_zone_override_must_contain_the_name(tmp_path, fake):
-    auth = make_auth(tmp_path, fake, extra='dns_dreamhost_zone = "example.org"\n')
+    auth = make_auth(tmp_path, fake, extra='dns_dreamhost_api_zone = "example.org"\n')
     auth._setup_credentials()
     with pytest.raises(errors.PluginError, match="not inside the configured zone"):
         auth._perform("example.com", "_acme-challenge.example.com", "tok")
@@ -181,26 +181,26 @@ def test_cleanup_when_record_already_gone(tmp_path, fake):
 
 def test_missing_api_key_is_reported(tmp_path, fake):
     path = tmp_path / "dreamhost.ini"
-    path.write_text('dns_dreamhost_baseurl = "https://api.dreamhost.com/"\n')
+    path.write_text('dns_dreamhost_api_baseurl = "https://api.dreamhost.com/"\n')
     os.chmod(str(path), 0o600)
-    config = mock.MagicMock(dns_dreamhost_credentials=str(path))
-    auth = Authenticator(config, "dns-dreamhost")
-    with pytest.raises(errors.PluginError, match="dns_dreamhost_api_key"):
+    config = mock.MagicMock(dns_dreamhost_api_credentials=str(path))
+    auth = Authenticator(config, "dns-dreamhost-api")
+    with pytest.raises(errors.PluginError, match="dns_dreamhost_api_api_key"):
         auth._setup_credentials()
 
 
 def test_old_style_ini_with_legacy_baseurl_is_accepted(tmp_path):
     path = tmp_path / "dreamhost.ini"
-    path.write_text('dns_dreamhost_baseurl = "https://api.dreamhost.com/"\n'
-                    'dns_dreamhost_api_key = "k"\n')
+    path.write_text('dns_dreamhost_api_baseurl = "https://api.dreamhost.com/"\n'
+                    'dns_dreamhost_api_api_key = "k"\n')
     os.chmod(str(path), 0o600)
-    auth = Authenticator(mock.MagicMock(dns_dreamhost_credentials=str(path)), "dns-dreamhost")
+    auth = Authenticator(mock.MagicMock(dns_dreamhost_api_credentials=str(path)), "dns-dreamhost-api")
     auth._setup_credentials()
     assert auth._get_client().base_url == "https://api.dreamhost.com/v1"
 
 
 def test_bad_task_timeout_is_rejected(tmp_path, fake):
-    auth = make_auth(tmp_path, fake, extra='dns_dreamhost_task_timeout = "soon"\n')
+    auth = make_auth(tmp_path, fake, extra='dns_dreamhost_api_task_timeout = "soon"\n')
     with pytest.raises(errors.PluginError, match="task_timeout"):
         auth._setup_credentials()
 
@@ -219,3 +219,31 @@ def test_full_perform_and_cleanup_through_certbot_api(tmp_path, fake):
     assert fake.txt_values("example.com", "_acme-challenge.www") == ["validation-token"]
     auth.cleanup([achall])
     assert fake.txt_values("example.com", "_acme-challenge.www") == []
+
+
+def test_loads_next_to_the_old_dreamhost_plugin(tmp_path):
+    """The old certbot-dns-dreamhost (plugin name dns-dreamhost) may be installed too (SWAG
+    bundles it). Certbot aborts on duplicate plugin names, so ours must have its own name."""
+    import subprocess
+    import sys
+
+    import pytest
+    from importlib.metadata import entry_points
+
+    names = {e.name: (e.dist.name if e.dist else None)
+             for e in entry_points(group="certbot.plugins")}
+    assert names.get("dns-dreamhost-api") == "certbot-dns-dreamhost-api"
+    assert names.get("dns-dreamhost") != "certbot-dns-dreamhost-api"
+
+    if not os.path.exists(os.path.join(os.path.dirname(sys.executable), "certbot")):
+        pytest.skip("certbot command not installed next to this Python")
+    # `certbot plugins` only lists plugins; it never contacts an ACME server or DNS provider.
+    proc = subprocess.run(
+        [os.path.join(os.path.dirname(sys.executable), "certbot"), "plugins", "--authenticators",
+         "--config-dir", str(tmp_path / "c"), "--work-dir", str(tmp_path / "w"),
+         "--logs-dir", str(tmp_path / "l")],
+        capture_output=True, text=True, timeout=120)
+    out = proc.stdout + proc.stderr
+    assert "Duplicate plugin name" not in out and "errored while loading" not in out, out
+    assert proc.returncode == 0, out
+    assert "EntryPoint(name='dns-dreamhost-api'" in out

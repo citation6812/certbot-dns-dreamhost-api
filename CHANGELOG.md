@@ -2,6 +2,22 @@
 
 ## 1.0.0 - unreleased
 
+### Changed (breaking): Certbot plugin renamed `dns-dreamhost` -> `dns-dreamhost-api`
+
+- The plugin now registers as `dns-dreamhost-api`, a name of its own, so it can be installed next to the old
+  `certbot-dns-dreamhost` (plugin `dns-dreamhost`). Before, Certbot aborted with "Duplicate plugin name dns-dreamhost"
+  when both were installed, which is what SWAG's image does.
+- Certbot options: `--dns-dreamhost-credentials` -> `--dns-dreamhost-api-credentials`,
+  `--dns-dreamhost-propagation-seconds` -> `--dns-dreamhost-api-propagation-seconds`.
+- Credentials ini keys: `dns_dreamhost_api_key` -> `dns_dreamhost_api_api_key` (Certbot prefixes keys with the plugin
+  name), `dns_dreamhost_baseurl` -> `dns_dreamhost_api_baseurl`, `dns_dreamhost_zone` -> `dns_dreamhost_api_zone`,
+  `dns_dreamhost_task_timeout` -> `dns_dreamhost_api_task_timeout`. The old key names are not read any more.
+- SWAG: use the official custom-plugin method, `DNSPLUGIN=dreamhost-api` with
+  `DOCKER_MODS=linuxserver/mods:universal-package-install` and `INSTALL_PIP_PACKAGES=certbot-dns-dreamhost-api`, and
+  `/config/dns-conf/dreamhost-api.ini`. The entrypoint-override workaround and `examples/swag-custom-cont-init.sh` are
+  removed. Not yet retested live with the new name.
+- Distribution name stays `certbot-dns-dreamhost-api`.
+
 Batched create:
 
 - All of a certificate's challenge TXT records are now created together: the plugin overrides Certbot's

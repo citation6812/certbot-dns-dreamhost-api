@@ -37,10 +37,11 @@ Homepage = "https://github.com/citation6812/certbot-dns-dreamhost-api"
 Issues = "https://github.com/citation6812/certbot-dns-dreamhost-api/issues"
 "DreamHost API" = "https://developers.dreamhost.com/"
 
-# Same entry-point name as the old certbot-dns-dreamhost plugin, so
-# `--authenticator dns-dreamhost` / SWAG's DNSPLUGIN=dreamhost keep working.
+# Distinct from the old certbot-dns-dreamhost plugin (dns-dreamhost), so both can be
+# installed side by side (e.g. in SWAG, which bundles the old one). Certbot option prefix
+# --dns-dreamhost-api-*, credentials ini keys dns_dreamhost_api_*. SWAG: DNSPLUGIN=dreamhost-api.
 [project.entry-points."certbot.plugins"]
-dns-dreamhost = "certbot_dns_dreamhost_api.dns_dreamhost:Authenticator"
+dns-dreamhost-api = "certbot_dns_dreamhost_api.dns_dreamhost:Authenticator"
 
 [tool.setuptools.packages.find]
 where = ["src"]

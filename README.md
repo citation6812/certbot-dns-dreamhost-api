@@ -14,13 +14,21 @@ query string) in late November 2026, and legacy API keys stopped working. The ol
 | --- | --- | --- |
 | DreamHost API | Legacy (`?cmd=dns-...`), retired | New `/v1` (JSON, `Authorization: Bearer <key>`) |
 | API key | Legacy key (no longer works) | New-style key with DNS: Full Access |
-| Certbot plugin name | `dns-dreamhost` | `dns-dreamhost` (same) |
-| Credentials ini keys | `dns_dreamhost_api_key`, `dns_dreamhost_baseurl` | Same names; `baseurl` is optional now |
+| Certbot plugin name | `dns-dreamhost` | `dns-dreamhost-api` (distinct, so both can be installed) |
+| Certbot options | `--dns-dreamhost-credentials`, `--dns-dreamhost-propagation-seconds` | `--dns-dreamhost-api-credentials`, `--dns-dreamhost-api-propagation-seconds` |
+| Credentials ini keys | `dns_dreamhost_api_key`, `dns_dreamhost_baseurl` | `dns_dreamhost_api_api_key`; optional `dns_dreamhost_api_baseurl`, `dns_dreamhost_api_zone`, `dns_dreamhost_api_task_timeout` |
+| SWAG | `DNSPLUGIN=dreamhost` | `DNSPLUGIN=dreamhost-api` |
 | Behaviour | Add/remove TXT via legacy commands | Finds the zone, waits for DreamHost's async tasks, keeps other TXT values at the same name, retries rate limits safely |
 
-It is a drop-in replacement for the old plugin in Certbot and SWAG: same plugin name and same credentials keys, so
-command lines, renewal configs and SWAG's `DNSPLUGIN=dreamhost` stay the same. The old package must be **uninstalled**
-first, because two packages cannot register the same plugin name (see [Install](#install)). Wildcard certificates work.
+This plugin has its own Certbot plugin name, `dns-dreamhost-api`, so it can be installed **next to** the old
+`certbot-dns-dreamhost` without a conflict. That matters for SWAG, which bundles the old plugin: SWAG's official
+[custom plugin method](https://github.com/linuxserver/docker-swag#certbot-plugins) (the `universal-package-install`
+mod) can install this package and select it with `DNSPLUGIN=dreamhost-api`, with no uninstall and no entrypoint
+override (see [Use with SWAG](#use-with-swag-linuxserverdocker-swag)). Wildcard certificates work.
+
+> **Note the ini key for the API key: `dns_dreamhost_api_api_key`.** Certbot prefixes every credentials key with the
+> plugin name (`dns-dreamhost-api` -> `dns_dreamhost_api_`), so the key named `api_key` becomes
+> `dns_dreamhost_api_api_key`.
 
 > Unofficial. Not affiliated with or endorsed by DreamHost.
 
@@ -43,132 +51,118 @@ first, because two packages cannot register the same plugin name (see [Install](
 pip install certbot-dns-dreamhost-api
 ```
 
-Install it into the **same Python environment as Certbot**, and **remove the old plugin first**:
-
-```bash
-pip uninstall -y certbot-dns-dreamhost
-pip install certbot-dns-dreamhost-api
-```
-
-The old and new packages both register the Certbot plugin name `dns-dreamhost`. Certbot refuses to load
-two plugins with the same name (`Duplicate plugin name dns-dreamhost ...`), so only one may be installed.
+Install it into the **same Python environment as Certbot**. The old `certbot-dns-dreamhost` can stay installed;
+the two register different plugin names (`dns-dreamhost` and `dns-dreamhost-api`).
 
 Check it loaded:
 
 ```bash
-certbot plugins        # should list "dns-dreamhost" with certbot_dns_dreamhost_api as the entry point
+certbot plugins        # should list "dns-dreamhost-api" with certbot_dns_dreamhost_api as the entry point
 ```
 
 ## Credentials file
 
-Create e.g. `/etc/letsencrypt/dreamhost.ini` (a ready-made example is in [`examples/dreamhost.ini`](examples/dreamhost.ini)):
+Create e.g. `/etc/letsencrypt/dreamhost-api.ini` (a ready-made example is in [`examples/dreamhost-api.ini`](examples/dreamhost-api.ini)):
 
 ```ini
-dns_dreamhost_api_key = "<your new DreamHost API key>"
+dns_dreamhost_api_api_key = "<your new DreamHost API key>"
 ```
 
 and lock it down, because anyone with this key can edit your DNS:
 
 ```bash
-chmod 600 /etc/letsencrypt/dreamhost.ini
+chmod 600 /etc/letsencrypt/dreamhost-api.ini
 ```
 
 | Key | Required | Meaning |
 | --- | --- | --- |
-| `dns_dreamhost_api_key` | yes | New-style DreamHost API key (sent as `Authorization: Bearer ...`). |
-| `dns_dreamhost_baseurl` | no | Ignored in practice. Old files with `"https://api.dreamhost.com/"` still work; it is upgraded to `https://api.dreamhost.com/v1`. Only `https` is accepted (plain `http` only for localhost). |
-| `dns_dreamhost_zone` | no | Force the DNS zone (e.g. `example.com`) instead of auto-detecting it. |
-| `dns_dreamhost_task_timeout` | no | Seconds to wait for DreamHost to finish creating/removing a record. Default `900`. DreamHost queues DNS changes; a task took about 3.5 minutes in testing. |
+| `dns_dreamhost_api_api_key` | yes | New-style DreamHost API key (sent as `Authorization: Bearer ...`). |
+| `dns_dreamhost_api_baseurl` | no | Ignored in practice. A leftover `"https://api.dreamhost.com/"` still works; it is upgraded to `https://api.dreamhost.com/v1`. Only `https` is accepted (plain `http` only for localhost). |
+| `dns_dreamhost_api_zone` | no | Force the DNS zone (e.g. `example.com`) instead of auto-detecting it. |
+| `dns_dreamhost_api_task_timeout` | no | Seconds to wait for DreamHost to finish creating/removing a record. Default `900`. DreamHost queues DNS changes; a task took about 3.5 minutes in testing. |
 
 ## Use with Certbot
 
 ```bash
 certbot certonly \
-  --authenticator dns-dreamhost \
-  --dns-dreamhost-credentials /etc/letsencrypt/dreamhost.ini \
-  --dns-dreamhost-propagation-seconds 120 \
+  --authenticator dns-dreamhost-api \
+  --dns-dreamhost-api-credentials /etc/letsencrypt/dreamhost-api.ini \
+  --dns-dreamhost-api-propagation-seconds 120 \
   -d example.com -d '*.example.com'
 ```
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--dns-dreamhost-credentials` | none (required) | Path to the INI file above. |
-| `--dns-dreamhost-propagation-seconds` | `120` | Seconds to wait, once per certificate after DreamHost reports all the records as created, before Certbot asks the CA to validate. Raise it if validation fails with "no TXT record found". |
+| `--dns-dreamhost-api-credentials` | none (required) | Path to the INI file above. |
+| `--dns-dreamhost-api-propagation-seconds` | `120` | Seconds to wait, once per certificate after DreamHost reports all the records as created, before Certbot asks the CA to validate. Raise it if validation fails with "no TXT record found". |
 
 Try a dry run against the CA's staging environment first (`--test-cert` or `--dry-run`).
 
 ## Use with SWAG (linuxserver/docker-swag)
 
-SWAG's image bundles the *old* `certbot-dns-dreamhost`, and SWAG's `DNSPLUGIN=dreamhost` setting selects the
-plugin named `dns-dreamhost`, which is exactly the name this package provides. So the only changes are: swap the
-package **before SWAG starts Certbot**, and put the new key in the credentials file SWAG already uses.
+SWAG's image bundles the *old* `certbot-dns-dreamhost` (plugin `dns-dreamhost`). This plugin registers as
+`dns-dreamhost-api`, so both can be installed, and SWAG's official
+[custom plugin method](https://github.com/linuxserver/docker-swag#certbot-plugins), the
+`universal-package-install` mod, can add it. Before SWAG checks `DNSPLUGIN`, it runs that mod's installer when
+`DOCKER_MODS` contains `universal-package-install` and `INSTALL_PIP_PACKAGES` contains `certbot-dns`
+([docker-swag PR #460](https://github.com/linuxserver/docker-swag/pull/460), which fixed
+[issue #445](https://github.com/linuxserver/docker-swag/issues/445)). The mod installs pip packages into SWAG's
+`/lsiopy` virtualenv, where Certbot lives.
 
-> **Tested** with `lscr.io/linuxserver/swag:latest` (5.10.0-ls505), `VALIDATION=dns`, `DNSPLUGIN=dreamhost`,
-> `SUBDOMAINS=wildcard`, `STAGING=true`: a staging certificate for the base name plus the wildcard was issued with one
-> batched create request, and the challenge records were removed afterwards.
+> **Not yet retested live.** The earlier SWAG staging test (5.10.0-ls505, batched create, base name + wildcard) used
+> the old plugin name `dns-dreamhost` with an entrypoint override. The custom-plugin method below with
+> `DNSPLUGIN=dreamhost-api` is based on SWAG's source and docs and has not been run against Let's Encrypt staging yet.
 
-1. **Keep your SWAG env vars** as they are: `VALIDATION=dns`, `DNSPLUGIN=dreamhost`, `SUBDOMAINS=wildcard` (etc.).
-   `PROPAGATION=120` is optional (it becomes `--dns-dreamhost-propagation-seconds`; the plugin's default is 120).
-2. **Put the credentials** in `/config/dns-conf/dreamhost.ini` (in your SWAG appdata folder; SWAG creates a template
-   there on first start, or create the file yourself before the first start), mode 600:
-   ```ini
-   dns_dreamhost_api_key = "<your new DreamHost API key>"
-   # optional, skips the zone lookup:
-   dns_dreamhost_zone = "example.com"
-   ```
-   You don't need `dns_dreamhost_baseurl` any more. If it is missing and the *old* plugin is still the one loaded,
-   Certbot fails with `Property "dns_dreamhost_baseurl" not found`; that message means the swap in step 3 didn't happen.
-3. **Swap the plugin before SWAG starts, by overriding the container's entrypoint** so it runs before SWAG's own init:
+1. **Add the plugin to your SWAG environment** (keep `URL`, `SUBDOMAINS`, `VALIDATION=dns`, ... as before):
    ```yaml
-   services:
-     swag:
-       image: lscr.io/linuxserver/swag:latest
-       entrypoint:
-         - /bin/bash
-         - -c
-         - "/lsiopy/bin/pip uninstall -y certbot-dns-dreamhost; /lsiopy/bin/pip install --no-cache-dir -U certbot-dns-dreamhost-api && exec /init"
-       volumes:
-         - ./swag/config:/config
-       # environment: URL, SUBDOMAINS, VALIDATION=dns, DNSPLUGIN=dreamhost, ... as before
+   environment:
+     - VALIDATION=dns
+     - DNSPLUGIN=dreamhost-api
+     - DOCKER_MODS=linuxserver/mods:universal-package-install
+     - INSTALL_PIP_PACKAGES=certbot-dns-dreamhost-api
    ```
-   SWAG's Certbot lives in the `/lsiopy` virtualenv, which is part of the image, so the swap has to happen on every
-   container start (recreating the container resets it). Check the result without touching a certificate:
+   `PROPAGATION=120` is optional (it becomes `--dns-dreamhost-api-propagation-seconds`; the plugin's default is 120).
+2. **Create the credentials file** `/config/dns-conf/dreamhost-api.ini` (in your SWAG appdata folder; SWAG does not
+   ship a template for this name), mode 600:
+   ```ini
+   dns_dreamhost_api_api_key = "<your new DreamHost API key>"
+   # optional, skips the zone lookup:
+   dns_dreamhost_api_zone = "example.com"
+   ```
+3. **Recreate the container.** Check the result without touching a certificate:
    ```bash
-   docker exec swag /lsiopy/bin/pip list | grep -i dreamhost      # only certbot-dns-dreamhost-api
-   docker exec swag certbot plugins | grep -A5 dns-dreamhost      # entry point: certbot_dns_dreamhost_api
+   docker exec swag /lsiopy/bin/pip list | grep -i dreamhost      # certbot-dns-dreamhost (old) and certbot-dns-dreamhost-api
+   docker exec swag certbot plugins | grep -A3 "dns-dreamhost-api"
+   docker exec swag grep -E "^(authenticator|dns-dreamhost)" /config/etc/letsencrypt/cli.ini
+   #   authenticator=dns-dreamhost-api
+   #   dns-dreamhost-api-credentials=/config/dns-conf/dreamhost-api.ini
    ```
-   Until the package is on PyPI you can install a wheel instead: build it (`python -m build -w`), bind-mount the
-   folder (e.g. `./swag/wheels:/wheels:ro`) and replace the package name in the `pip install` with
-   `/wheels/certbot_dns_dreamhost_api-1.0.0-py3-none-any.whl`.
 
 Notes:
 
-* **Why not a `/custom-cont-init.d` script?** SWAG runs those scripts *after* it has requested a missing certificate.
-  On a first start, or whenever the certificate is missing, the request runs with the old plugin, fails, and SWAG then
-  waits forever (`ERROR: Cert does not exist!`), so the script never runs. (Observed with 5.10.0-ls505.) The script is
-  only useful when a certificate already exists and only the cron renewals need the new plugin: SWAG's startup order
-  runs it before the renewal cron job, but that case was not tested. If you use it anyway
-  ([`examples/swag-custom-cont-init.sh`](examples/swag-custom-cont-init.sh)), the file must be **owned by root**:
-  SWAG logs "not owned by root, which is a security risk" and skips the folder's scripts otherwise (a bind mount from a
-  non-root user's home is skipped).
-* Don't use the `universal-package-install` mod (`INSTALL_PIP_PACKAGES=certbot-dns-dreamhost-api`) *on its own*:
-  it runs after SWAG's own certificate request, while the old plugin is still installed, and Certbot then fails with the
-  duplicate-name error described above.
-* If the first start failed (wrong key, typo), fix `/config/dns-conf/dreamhost.ini` and restart the container; SWAG
-  waits instead of retrying, so a failed start does not keep calling DreamHost.
-* SWAG renews with `certbot renew` from cron inside the container; the renewal config in
-  `/config/etc/letsencrypt/renewal/*.conf` needs no changes.
-* Use `STAGING=true` for the first run. A base-name + wildcard certificate took about 3.5 minutes for the create task,
-  then the 120 s propagation wait; cleanup then took about 3.5 minutes per record (SWAG's startup waits for it).
-* Pin a version (`certbot-dns-dreamhost-api==1.0.0`) once you have tested one.
+* **Switching `DNSPLUGIN` from `dreamhost` to `dreamhost-api` makes SWAG revoke and delete the existing
+  certificate and request a new one at startup** (SWAG treats a changed `DNSPLUGIN` as changed validation
+  parameters). Back up `/config/etc/letsencrypt` first, and use `STAGING=true` for the first run.
+* If the first start failed (wrong key, typo), fix `/config/dns-conf/dreamhost-api.ini` and restart the container;
+  SWAG waits instead of retrying, so a failed start does not keep calling DreamHost.
+* The mod reinstalls the package on every container start, so the container needs internet access to PyPI at start.
+  Pin a version (`INSTALL_PIP_PACKAGES=certbot-dns-dreamhost-api==1.0.0`) once you have tested one.
+* Until the package is on PyPI, the mod cannot install it from PyPI.
+* No entrypoint override or `/custom-cont-init.d` script is needed any more. Those were only there to uninstall the
+  old plugin before Certbot started, because both packages used the name `dns-dreamhost`.
+* A base-name + wildcard certificate took about 3.5 minutes for the create task, then the 120 s propagation wait;
+  cleanup then took about 3.5 minutes per record (SWAG's startup waits for it).
 
 ## Migrating from `certbot-dns-dreamhost` (old plugin)
 
 1. Create a new DreamHost API key (DNS: Full Access). Old keys are dead.
-2. `pip uninstall certbot-dns-dreamhost`, then `pip install certbot-dns-dreamhost-api`.
-3. Replace the key in your credentials file. Keep the file name and the variable names. `dns_dreamhost_baseurl`
-   can stay or go.
-4. Nothing changes in your Certbot command line, renewal configs, or SWAG variables.
+2. `pip install certbot-dns-dreamhost-api` (the old package can stay installed).
+3. In your credentials file, rename the keys: `dns_dreamhost_api_key` -> `dns_dreamhost_api_api_key`,
+   `dns_dreamhost_baseurl` -> `dns_dreamhost_api_baseurl` (optional), and put the new API key in.
+4. Change the Certbot command line: `--authenticator dns-dreamhost-api`,
+   `--dns-dreamhost-api-credentials <file>`, `--dns-dreamhost-api-propagation-seconds <n>`.
+5. SWAG: set `DNSPLUGIN=dreamhost-api` and add the mod lines above. A changed `DNSPLUGIN` makes SWAG revoke the
+   existing certificate and request a new one.
 
 Behavioural differences: the plugin now finds the DNS *zone* for the domain and sends DreamHost the record name
 relative to it (the old API took the full name); it waits for DreamHost's asynchronous task to finish; it never
@@ -184,7 +178,7 @@ together, one create request per zone:
    `GET /v1/dns/{zone}?name=<relative name>&type=TXT` is tried for each parent of the record name,
    most specific first (`a.b.example.com`, `b.example.com`, `example.com`, ...). DreamHost answers **404 "domain not
    found"** for a name that isn't a zone on the account (or 400 for an invalid name), so the plugin moves on to the next
-   candidate; the first 200 is the zone. The name filter keeps the answer small. (`dns_dreamhost_zone` skips this.)
+   candidate; the first 200 is the zone. The name filter keeps the answer small. (`dns_dreamhost_api_zone` skips this.)
    Each challenge name is looked up once per run, so the base name and its wildcard, which share
    `_acme-challenge.<domain>`, cost one lookup.
 2. **Check and add, per zone.** One listing (`GET /v1/dns/{zone}?name=<name1>,<name2>&type=TXT`) shows which of the
@@ -196,10 +190,10 @@ together, one create request per zone:
    If a batched request is rejected or its task fails, the error names every record in that request.
 3. **Wait for the task.** Each POST returns `202` with one `taskId` (a decimal string) for all the records in it;
    `GET /v1/tasks/{taskId}` is polled until `success` (`failure`/`died`/`killed`/`canceled` raise an error; it gives up
-   after `dns_dreamhost_task_timeout`). Tasks are queued and can take several minutes, so the plugin waits 30 s before
+   after `dns_dreamhost_api_task_timeout`). Tasks are queued and can take several minutes, so the plugin waits 30 s before
    the first status check and then checks every 60 s (no backoff). That keeps the number of API calls low.
-4. **Wait for propagation, once.** After every create task has succeeded, the plugin sleeps
-   `--dns-dreamhost-propagation-seconds` **once** for the whole certificate (never once per record). It is the extra
+4. **Wait for propagation, once.** After every create task has succeeded, the plugin 
+   `--dns-dreamhost-api-propagation-seconds` **once** for the whole certificate (never once per record). It is the extra
    wait, after DreamHost reports the records created, before Certbot asks the CA to validate.
 5. **Clean up.** One record at a time, because DreamHost's `DELETE` takes a single record: the record is listed and
    `DELETE /v1/dns/{zone}` is sent with the record's `name`, `type` and `value` **exactly as DreamHost returned them**
@@ -221,7 +215,7 @@ requests themselves.
 | Certificate | Before (one create per challenge) | Now (batched create) |
 | --- | --- | --- |
 | One name | 2 GET, 1 POST, about 4 task polls, then propagation wait | Same |
-| Base name + wildcard (`-d example.com -d '*.example.com'`) | 2 zone lookups, 2 pre-check listings, 2 POST, 2 task waits (about 7 minutes) | 1 zone lookup (none with `dns_dreamhost_zone`), 1 listing, **1 POST**, **1 task wait** (about 3.5 minutes) |
+| Base name + wildcard (`-d example.com -d '*.example.com'`) | 2 zone lookups, 2 pre-check listings, 2 POST, 2 task waits (about 7 minutes) | 1 zone lookup (none with `dns_dreamhost_api_zone`), 1 listing, **1 POST**, **1 task wait** (about 3.5 minutes) |
 | *n* challenges in one zone | *n* POST and *n* task waits, one after another | 1 POST and 1 task wait per 30 records |
 
 Cleanup is unchanged: per challenge, one listing, one `DELETE` and one task wait. For base + wildcard that is two

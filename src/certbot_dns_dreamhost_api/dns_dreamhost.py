@@ -1,8 +1,9 @@
 """Certbot DNS-01 authenticator for DreamHost (``/v1`` API).
 
-Registered as the Certbot plugin ``dns-dreamhost`` so that
-``--authenticator dns-dreamhost`` / ``--dns-dreamhost-credentials`` and SWAG's
-``DNSPLUGIN=dreamhost`` behave exactly as they did with the old plugin.
+Registered as the Certbot plugin ``dns-dreamhost-api`` (``--authenticator dns-dreamhost-api``,
+``--dns-dreamhost-api-credentials``, credentials ini keys ``dns_dreamhost_api_*``), a name
+distinct from the old ``certbot-dns-dreamhost`` plugin's ``dns-dreamhost`` so both can be
+installed together. In SWAG: ``DNSPLUGIN=dreamhost-api``.
 """
 
 import logging
@@ -77,7 +78,7 @@ class Authenticator(dns_common.DNSAuthenticator):
             value = -1.0
         if value <= 0:
             raise errors.PluginError(
-                f"dns_dreamhost_task_timeout must be a positive number of seconds, not {raw!r}.")
+                f"dns_dreamhost_api_task_timeout must be a positive number of seconds, not {raw!r}.")
         return value
 
     def _get_client(self) -> DreamHostClient:
@@ -123,7 +124,7 @@ class Authenticator(dns_common.DNSAuthenticator):
         30 TXT records if ever needed), so a base-name + wildcard certificate (two TXT values at
         ``_acme-challenge.<domain>``) needs one POST and one task wait instead of two of each.
 
-        Afterwards the plugin sleeps ``--dns-dreamhost-propagation-seconds`` exactly once, as
+        Afterwards the plugin sleeps ``--dns-dreamhost-api-propagation-seconds`` exactly once, as
         Certbot's ``DNSAuthenticator.perform`` does; that is the extra wait after DreamHost
         reports every create task done, before the CA is asked to validate.
         """
