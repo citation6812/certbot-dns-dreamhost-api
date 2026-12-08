@@ -15,7 +15,7 @@
 - SWAG: use the official custom-plugin method, `DNSPLUGIN=dreamhost-api` with
   `DOCKER_MODS=linuxserver/mods:universal-package-install` and `INSTALL_PIP_PACKAGES=certbot-dns-dreamhost-api`, and
   `/config/dns-conf/dreamhost-api.ini`. The entrypoint-override workaround and `examples/swag-custom-cont-init.sh` are
-  removed. Not yet retested live with the new name.
+  removed. Tested live with SWAG against Let's Encrypt staging.
 - Distribution name stays `certbot-dns-dreamhost-api`.
 
 Batched create:

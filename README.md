@@ -53,8 +53,6 @@ override (see [Use with SWAG](#use-with-swag-linuxserverdocker-swag)). It suppor
 pip install certbot-dns-dreamhost-api
 ```
 
-Version 1.0.0 is not on PyPI yet, so for now install from a checkout of this repository instead: `pip install .`
-
 Install it into the **same Python environment as Certbot**. The old `certbot-dns-dreamhost` package can stay
 installed; the two packages register different Certbot plugin names (`dns-dreamhost` and `dns-dreamhost-api`).
 
